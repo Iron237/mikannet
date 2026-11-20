@@ -46,7 +46,7 @@ def backfill_ep_start_once() -> None:
             return
         targets = [(b.id, b.title) for b in db.execute(
             select(Bangumi).where(Bangumi.bgmtv_subject_id.is_not(None),
-                                  Bangumi.kind == Kind.TV)).scalars()]
+                                  Bangumi.kind.in_([Kind.TV, Kind.WEB, Kind.OVA]))).scalars()]
     fails = 0
     for bid, title in targets:
         try:
@@ -86,7 +86,7 @@ def refresh_air_dates(notify_changes: bool = False) -> dict:
     with db_session() as db:
         targets = [(b.id, b.bgmtv_subject_id, b.title) for b in db.execute(
             select(Bangumi).where(Bangumi.airing_status == AiringStatus.AIRING,
-                                  Bangumi.kind == Kind.TV,
+                                  Bangumi.kind.in_([Kind.TV, Kind.WEB, Kind.OVA]),
                                   Bangumi.bgmtv_subject_id.is_not(None))).scalars()]
     checked, failed = 0, 0
     changed: list[dict] = []
@@ -155,14 +155,16 @@ def refresh_air_dates(notify_changes: bool = False) -> dict:
                         for c in changed]}
 
 
-def _kind_from_platform(platform: str | None) -> Kind:
-    """bgm.tv platform → 番剧形态。剧场版=电影,OVA/OAD=OVA,其余(TV/WEB/…)=TV。"""
+def _kind_from_platform(platform: str | None) -> Kind | None:
+    """bgm.tv platform → 番剧形态。剧场版=电影,OVA/OAD=OVA,WEB/ONA=网络动画。"""
     p = (platform or "").strip()
     if "剧场版" in p or "劇場版" in p or p.lower() == "movie":
         return Kind.MOVIE
     if p.upper() in ("OVA", "OAD", "OAV"):
         return Kind.OVA
-    return Kind.TV
+    if p.upper() in ("WEB", "ONA"):
+        return Kind.WEB
+    return Kind.TV if p.upper() == "TV" else None
 
 
 def _season_str(date: str) -> str | None:
@@ -249,10 +251,11 @@ def enrich_bangumi(db: Session, bangumi: Bangumi,
                 sync_bgmtv_episodes(db, bangumi)
             except Exception as e:  # noqa: BLE001
                 log.warning("bgm.tv 章节同步失败 subject=%s: %s", subject_id, e)
-            bangumi.airing_status = _infer_airing_status(s.date, s.eps)
             # 形态:AniDB 已绑时由 AniDB 同步主导(更可靠),否则用 bgm.tv platform 推
-            if not bangumi.anidb_aid:
-                bangumi.kind = _kind_from_platform(s.platform)
+            if not bangumi.anidb_aid and not bangumi.kind_manual:
+                bangumi.kind = _kind_from_platform(s.platform) or bangumi.kind
+            if bangumi.kind != Kind.OVA:
+                bangumi.airing_status = _infer_airing_status(s.date, s.eps)
             if s.cover_url:   # bgm.tv 封面质量优于 Mikan 缩略图,覆盖
                 if p := _cache_image("poster", f"bgmtv{subject_id}",
                                      bgmtv_client.download_image, s.cover_url):

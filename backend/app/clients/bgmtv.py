@@ -131,15 +131,15 @@ class BgmtvClient:
         except (TypeError, ValueError):
             return None
 
-    def episodes(self, subject_id: int, ep_type: int = 0) -> list[BgmtvEpisode]:
+    def episodes(self, subject_id: int, ep_type: int | None = 0) -> list[BgmtvEpisode]:
         """全量拉章节(分页,type=0 本篇)。每集含精确 airdate + 中文标题。"""
         out: list[BgmtvEpisode] = []
         offset = 0
         with make_client("bgmtv", headers=UA) as c:
             while True:
                 r = c.get(f"{API}/v0/episodes",
-                          params={"subject_id": subject_id, "type": ep_type,
-                                  "limit": 100, "offset": offset})
+                          params={"subject_id": subject_id, "limit": 100, "offset": offset,
+                                  **({"type": ep_type} if ep_type is not None else {})})
                 r.raise_for_status()
                 j = r.json() or {}
                 data = j.get("data") or []
@@ -154,7 +154,7 @@ class BgmtvClient:
                         name=x.get("name") or "", name_cn=x.get("name_cn") or None,
                         airdate=ad if len(ad) >= 8 else None))
                 offset += len(data)
-                if len(data) < 100 or offset >= int(j.get("total") or 0):
+                if len(data) < 100 or (j.get("total") is not None and offset >= int(j["total"])):
                     break
         return out
 

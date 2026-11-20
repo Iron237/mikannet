@@ -84,7 +84,8 @@ def sync_episodes(db: Session, b: Bangumi, force: bool = False) -> dict:
         return {"ok": False, "reason": str(e)}
     # 形态:AniDB anime type 最可靠
     kind_val = anidb.kind_from_anime_type(anime.anime_type)
-    b.kind = Kind(kind_val) if kind_val in Kind._value2member_map_ else Kind.TV
+    if kind_val and not b.kind_manual:
+        b.kind = Kind(kind_val)
     for ae in anime.episodes:
         _upsert_episode(db, b, ae)
     b.anidb_synced_at = datetime.now(timezone.utc)

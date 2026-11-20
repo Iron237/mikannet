@@ -135,10 +135,10 @@ def _container_torrent(db, b: Bangumi) -> Torrent:
 
 def _map_episode(db, b: Bangumi, t: Torrent, p, filename: str) -> int | None:
     """解析结果 → episode_id(+ TorrentEpisode)。按 ep_type 归类,非正片不占正片集号。"""
-    if b.kind != Kind.TV:
-        return None       # 影片/OVA:不归集,文件留作「影片本体」
-    ep_type = (EpisodeType(p.ep_type)
-               if p.ep_type in EpisodeType._value2member_map_ else EpisodeType.REGULAR)
+    ep_type = EpisodeType(p.chapter_role or p.ep_type)
+    if not b.numbered and (p.ep_type == "regular" or
+                           (b.kind == Kind.MOVIE and ep_type == EpisodeType.BONUS_MOVIE)):
+        return None
     if ep_type == EpisodeType.REGULAR:
         marker = season_episode_marker(filename)
         offset = None
@@ -201,7 +201,13 @@ def _register_file(db, b: Bangumi, t: Torrent, rel: str, abspath: Path,
     existing = db.execute(select(VideoFile).where(
         VideoFile.relative_path == rel)).scalar_one_or_none()
     if existing is not None:
-        if existing.torrent_id == t.id:   # 本容器登记过 → 看是否变更
+        if existing.torrent_id == t.id:
+            if existing.episode_id is None and b.kind == Kind.OVA and b.numbered:
+                parsed = parse(abspath.name, work_kind=b.kind.value)
+                existing.episode_id = _map_episode(db, b, t, parsed, abspath.name)
+                if existing.episode_id is not None:
+                    db.flush()
+                    return "updated"
             try:
                 cur = abspath.stat().st_size
             except OSError:
@@ -212,7 +218,7 @@ def _register_file(db, b: Bangumi, t: Torrent, rel: str, abspath: Path,
                 db.flush()
                 return "updated"
         return "unchanged"
-    p = parse(abspath.name)
+    p = parse(abspath.name, work_kind=b.kind.value)
     vf = VideoFile(torrent_id=t.id, relative_path=rel, subgroup=p.group,
                    source=p.source or folder_source)
     try:

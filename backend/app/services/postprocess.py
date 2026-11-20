@@ -38,25 +38,30 @@ def _match_episode(db: Session, t: Torrent, filename: str) -> int | None:
     剧集类型(正片/OP·ED/SP/PV…)由解析器判定:非正片不占用正片集号(独立 type)。
     """
     sub = t.subscription
-    # 影片/OVA:不归正片集,文件留作「影片本体」(避免剧场版被当成第 1 话)
-    if sub is None or sub.bangumi is None or sub.bangumi.kind != Kind.TV:
+    if sub is None or sub.bangumi is None:
         return None
     bangumi = sub.bangumi
     ep_start = 1 if t.is_preview else bangumi.ep_start
     eps_total = None if t.is_preview else bangumi.eps_total
+    parsed = parse(filename, work_kind=bangumi.kind.value)
+    ep_type = EpisodeType(parsed.chapter_role or parsed.ep_type)
+    if (t.parsed_json or {}).get("mixed_content") and ep_type == EpisodeType.REGULAR:
+        # 混合包的另一部作品也有 01。仅凭一个文件内集号无法确定作品。
+        if not any(name.casefold() in filename.casefold() for name in (bangumi.title, bangumi.title_original)
+                   if name and len(name.strip()) >= 2):
+            return None
+    if not bangumi.numbered and (parsed.ep_type == "regular" or
+                                 (bangumi.kind == Kind.MOVIE and ep_type == EpisodeType.BONUS_MOVIE)):
+        return None
     linked = db.scalars(select(Episode).join(TorrentEpisode).where(
         TorrentEpisode.torrent_id == t.id, Episode.bangumi_id == bangumi.id)).all()
-    if len(linked) == 1 and not t.is_batch:
+    if len(linked) == 1 and not t.is_batch and ep_type == EpisodeType.REGULAR:
         episode = linked[0]
-        if episode.type != EpisodeType.REGULAR or (
-            episode.number is not None and canonical_episode_number(
-                episode.number, ep_start=ep_start, eps_total=eps_total) is not None
-        ):
+        if episode.type != EpisodeType.REGULAR:
             return episode.id
-
-    parsed = parse(filename)
-    ep_type = (EpisodeType(parsed.ep_type)
-               if parsed.ep_type in EpisodeType._value2member_map_ else EpisodeType.REGULAR)
+        if episode.number is not None and canonical_episode_number(
+                episode.number, ep_start=ep_start, eps_total=eps_total) is not None:
+            return episode.id
 
     if ep_type == EpisodeType.REGULAR:
         marker = season_episode_marker(filename)
@@ -120,6 +125,9 @@ def _apply_version_switch(db: Session, episode_id: int) -> None:
     files = db.execute(select(VideoFile).join(Torrent).where(
         VideoFile.episode_id == episode_id)).scalars().all()
     if not files:
+        return
+    episode = db.get(Episode, episode_id)
+    if episode and episode.type != EpisodeType.REGULAR and episode.number is None:
         return
     for phase in (False, True):
         group = [f for f in files if bool(f.torrent.is_preview) is phase]

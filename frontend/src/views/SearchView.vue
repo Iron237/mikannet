@@ -1,4 +1,5 @@
 <script setup>
+import { chapterRoles, chapterCategories } from '../classification'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, fmtSize } from '../api'
@@ -27,23 +28,27 @@ const router = useRouter()
 const sourceLabel = computed(() => SOURCES.find(s => s.id === source.value)?.label || source.value)
 
 // 分面筛选
-const active = ref({ group: new Set(), resolution: new Set(), lang: new Set() })
+const active = ref({ group: new Set(), resolution: new Set(), lang: new Set(), category: new Set(), chapter: new Set() })
 
 const facets = computed(() => {
-  const g = new Map(), r = new Map(), l = new Map()
+  const g = new Map(), r = new Map(), l = new Map(), categories = new Map(), chapters = new Map()
   const bump = (m, k) => { if (k) m.set(k, (m.get(k) || 0) + 1) }
   for (const t of torrents.value) {
+    bump(categories, t.source_category)
+    bump(chapters, chapterCategories[t.chips.ep_type])
     bump(g, t.chips.group)
     bump(r, t.chips.resolution)
     for (const tag of t.chips.subtitle_tags || []) bump(l, tag)
   }
   const sort = m => [...m.entries()].sort((a, b) => b[1] - a[1])
-  return { group: sort(g), resolution: sort(r), lang: sort(l) }
+  return { group: sort(g), resolution: sort(r), lang: sort(l), category: sort(categories), chapter: sort(chapters) }
 })
 
 const filtered = computed(() => {
   const a = active.value
   return torrents.value.filter(t => {
+    if (a.category.size && !a.category.has(t.source_category)) return false
+    if (a.chapter.size && !a.chapter.has(chapterCategories[t.chips.ep_type])) return false
     if (a.group.size && !a.group.has(t.chips.group)) return false
     if (a.resolution.size && !a.resolution.has(t.chips.resolution)) return false
     if (a.lang.size && !(t.chips.subtitle_tags || []).some(x => a.lang.has(x))) return false
@@ -57,7 +62,7 @@ function toggleFacet(cat, val) {
   active.value = { ...active.value }
 }
 function clearFacets() {
-  active.value = { group: new Set(), resolution: new Set(), lang: new Set() }
+  active.value = { group: new Set(), resolution: new Set(), lang: new Set(), category: new Set(), chapter: new Set() }
 }
 
 function resetResults() {
@@ -177,11 +182,11 @@ onUnmounted(() => document.removeEventListener('click', closeMenu))
 
       <div class="list-col">
         <!-- 分面筛选 -->
-        <div v-if="facets.group.length || facets.resolution.length || facets.lang.length" class="facets">
-          <template v-for="cat in ['group', 'resolution', 'lang']" :key="cat">
+        <div v-if="Object.values(facets).some(options => options.length)" class="facets">
+          <template v-for="cat in ['category', 'chapter', 'group', 'resolution', 'lang']" :key="cat">
             <button v-for="[val] in facets[cat]" :key="cat + val" class="facet"
                     :class="['c-' + cat, { on: active[cat].has(val) }]"
-                    @click="toggleFacet(cat, val)">{{ val }}</button>
+                    @click="toggleFacet(cat, val)">{{ cat === 'category' ? '来源栏目 · ' : '' }}{{ val }}</button>
           </template>
         </div>
 
@@ -191,14 +196,15 @@ onUnmounted(() => document.removeEventListener('click', closeMenu))
           <button class="btn sm" @click="showRaw = !showRaw">
             {{ showRaw ? '隐藏原名' : '显示原名' }}
           </button>
-          <button v-if="active.group.size || active.resolution.size || active.lang.size"
+          <button v-if="Object.values(active).some(values => values.size)"
                   class="btn sm" @click="clearFacets">清空筛选</button>
         </div>
 
         <div class="t-list">
           <div v-for="(t, i) in filtered" :key="i" class="t-row" :title="t.title">
             <div class="chips">
-              <span v-if="t.chips.episode" class="ep">{{ t.chips.episode }}</span>
+              <span v-if="t.chips.ep_type && t.chips.ep_type !== 'regular'" class="pill">{{ chapterRoles[t.chips.chapter_role || t.chips.ep_type] }}</span>
+              <span v-if="t.chips.mixed_content || t.chips.episode" class="ep">{{ t.chips.mixed_content ? '混合合集' : t.chips.episode }}</span>
               <span v-if="t.chips.group" class="pill group">{{ t.chips.group }}</span>
               <span v-if="t.chips.resolution" class="pill res">{{ t.chips.resolution }}</span>
               <span v-for="tag in t.chips.subtitle_tags" :key="tag" class="pill lang">{{ tag }}</span>

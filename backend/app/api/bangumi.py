@@ -4,7 +4,7 @@ import re
 import time
 from collections import defaultdict
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -130,6 +130,7 @@ def library(
     year: Annotated[int | None, Query(ge=1, le=9999, description="首播年份")] = None,
     quarter: Annotated[int | None, Query(ge=1, le=4, description="首播季度：冬 1、春 2、夏 3、秋 4")] = None,
     unknown_date: Annotated[bool, Query(description="仅返回缺首播年份的记录；传 year 时查该年季度不明的记录")] = False,
+    kind: Kind | None = None,
 ):
     """番剧库封面墙。
 
@@ -140,9 +141,12 @@ def library(
     if unknown_date and quarter is not None:
         raise HTTPException(422, "unknown_date 不能与 quarter 同时使用")
 
-    rows = db.execute(select(Bangumi).order_by(Bangumi.created_at.desc())).scalars().all()
+    query = select(Bangumi).order_by(Bangumi.created_at.desc())
+    if kind is not None:
+        query = query.where(Bangumi.kind == kind)
+    rows = db.scalars(query).all()
     periods = {b.id: _library_period(b.year, b.season_str, b.air_date) for b in rows}
-    scoped = year is not None or quarter is not None or unknown_date
+    scoped = kind is not None or year is not None or quarter is not None or unknown_date
     if scoped:
         rows = [
             b for b in rows
@@ -236,7 +240,7 @@ def library(
         expected = (
             [float(n) for n in range(b.ep_start or 1,
                                      (b.ep_start or 1) + b.eps_total)]
-            if b.kind == Kind.TV and b.eps_total else []
+            if b.numbered and b.eps_total else []
         )
         official_numbers = {n for n in active_source if n.is_integer() and n >= (b.ep_start or 1)}
         if expected:
@@ -245,7 +249,7 @@ def library(
         web_numbers = [n for n in official_numbers if active_source[n] == "Web"]
         release_count = int(release_counts.get(b.id, 0))
         bd_active_files = sum(1 for f in active_files if f["source"] == "BD")
-        if b.kind == Kind.TV:
+        if b.numbered:
             if not bd_numbers:
                 bd_status = "release_only" if release_count else "none"
             elif expected and all(active_source.get(n) == "BD" for n in expected):
@@ -275,14 +279,16 @@ def library(
             "id": b.id, "title": b.title, "year": b.year, "season": b.season_str,
             "period_year": periods[b.id][0], "period_quarter": periods[b.id][1],
             "studio": b.studio, "score": b.score, "airing_status": broadcast_status(b, dated, aired),
-            "kind": b.kind.value, "auto_best": b.auto_best, "auto_mode": b.auto_mode,
+            "kind": b.kind.value, "numbered": b.numbered, "auto_best": b.auto_best, "auto_mode": b.auto_mode,
             "auto_download_disabled": b.auto_download_disabled,
             "has_mikan": b.mikan_bangumi_id is not None,
             "poster": _poster_url(b),
             "backdrop": f"/data/{b.backdrop_path}" if b.backdrop_path else None,
             "eps_total": b.eps_total,
-            # 影片/OVA 没有"正片集"概念,用是否有入库文件表达"已入库"。
-            "has_resource": bool(active_files),
+            # 独立影片只以正片或未分集主文件作为入库依据。
+            "has_resource": bool(active_files) if b.numbered else any(
+                not f["is_preview"] and f["episode_type"] in (None, EpisodeType.REGULAR)
+                for f in active_files),
             "eps_downloaded": eps_downloaded,
             "eps_official": len(official_numbers), "eps_preview": len(preview_numbers),
             "eps_aired": eps_aired,
@@ -343,7 +349,7 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
         db, b, verify_files=verify_files)]
     missing = [n for n in expected if n not in active]
     outside = set()
-    if b.kind == Kind.TV:
+    if b.numbered:
         start = b.ep_start or 1
         outside = {n for n in versions if not n.is_integer() or n < start
                    or (b.eps_total and n >= start + b.eps_total)}
@@ -360,7 +366,7 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
         if src == "BD" and (not verify_files or _file_exists(path)))
     release_count = db.execute(select(BdRelease.id).where(
         BdRelease.bangumi_id == b.id)).scalars().all()
-    if b.kind == Kind.TV:
+    if b.numbered:
         if not bd:
             bd_status = "release_only" if release_count else "none"
         elif expected and all(active.get(n) == "BD" for n in expected):
@@ -396,7 +402,7 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
 
     return {
         # 官方总集数未知时 expected 仅表示「目前已播范围」，不能冒充整季总数。
-        "total": b.eps_total if b.kind == Kind.TV else (len(expected) or None),
+        "total": b.eps_total if b.numbered else (len(expected) or None),
         "bd": [int(n) if n.is_integer() else n for n in bd],
         "web": [int(n) if n.is_integer() else n for n in web],
         "unknown": [int(n) if n.is_integer() else n for n in unknown],
@@ -471,7 +477,7 @@ def _weekly_aired(air_date: str | None) -> int:
 
 
 def _aired_count(b, torrents, dated, aired, official_count):
-    if b.kind != Kind.TV:
+    if not b.numbered:
         return None
     start = b.ep_start or 1
     seen = max(aired, default=start - 1) - start + 1
@@ -486,7 +492,7 @@ def _aired_count(b, torrents, dated, aired, official_count):
                 continue
             if n.is_integer() and n >= start and (not b.eps_total or n < start + b.eps_total):
                 seen = max(seen, int(n) - start + 1)
-    if not seen and not dated:
+    if not seen and not dated and b.kind != Kind.OVA:
         seen = _weekly_aired(b.air_date)
     seen = max(seen, official_count)
     return (min(seen, b.eps_total) if b.eps_total else seen) or None
@@ -501,7 +507,7 @@ def _eps_aired(db: Session, b: Bangumi, verify_files: bool = False) -> int | Non
     算不出(无资源、无章节日期且无首播日)→ None(前端退回只显已下载)。
     SKIPPED 种子不建 torrent_episode 映射,故必须读 parsed_json 而非 Episode 表。
     """
-    if b.kind != Kind.TV:
+    if not b.numbered:
         return None
     rows = db.execute(
         select(Torrent.parsed_json, Subscription.episode_offset)
@@ -521,7 +527,7 @@ def _expected_episode_numbers(db: Session, b: Bangumi,
     有官方总集数时返回整季区间；未知时只返回当前可证明已播/已发布的区间。
     已同步但尚未放送的未来章节只在详情页展示，不提前进入缺集列表。
     """
-    if b.kind != Kind.TV:
+    if not b.numbered:
         return []
     start = b.ep_start or 1
     if b.eps_total:
@@ -818,7 +824,8 @@ def _has_phase(db: Session, bangumi_id: int, is_preview: bool) -> bool:
 
 
 @router.get("/{bangumi_id}")
-def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_db)):
+def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_db),
+           episode_type: Literal["regular", "special", "credits", "trailer", "other"] | None = None):
     from datetime import date
 
     b = db.get(Bangumi, bangumi_id)
@@ -835,28 +842,32 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
     _TYPE_ORDER = {EpisodeType.REGULAR: 0, EpisodeType.SPECIAL: 1, EpisodeType.CREDITS: 2,
                    EpisodeType.TRAILER: 3, EpisodeType.OTHER: 4}
     episodes = db.execute(select(Episode).where(Episode.bangumi_id == b.id)).scalars().all()
-    episodes.sort(key=lambda e: (_TYPE_ORDER.get(e.type, 9),
+    episodes.sort(key=lambda e: (_TYPE_ORDER.get(EpisodeType(e.type.category), 9),
                                  e.number if e.number is not None else 1e9))
     dated, aired = aired_chapters(((ep.number, ep.air_date) for ep in episodes if ep.type == EpisodeType.REGULAR),
                                  b.ep_start or 1, b.eps_total)
+    tasks = {}
+    for episode_id, torrent in db.execute(
+        select(TorrentEpisode.episode_id, Torrent).join_from(TorrentEpisode, Torrent)
+        .join(Episode, Episode.id == TorrentEpisode.episode_id)
+        .where(Episode.bangumi_id == b.id, Torrent.is_preview.is_(want_preview),
+               Torrent.status.notin_([TorrentStatus.SKIPPED, TorrentStatus.SUBMIT_FAILED]))
+        .order_by(Torrent.version.desc(), Torrent.id.desc())
+    ):
+        tasks.setdefault(episode_id, torrent)
+    media = defaultdict(list)
+    for file in db.scalars(select(VideoFile).join(Episode).join(Torrent, VideoFile.torrent_id == Torrent.id)
+                           .where(Episode.bangumi_id == b.id, VideoFile.is_active.is_(True),
+                                  Torrent.is_preview.is_(want_preview)).order_by(VideoFile.relative_path)):
+        if _file_exists(file.relative_path):
+            media[file.episode_id].append(file)
     eps_out = []
     for ep in episodes:
-        torrents = db.execute(
-            select(Torrent).join(TorrentEpisode)
-            .where(TorrentEpisode.episode_id == ep.id, Torrent.is_preview.is_(want_preview))
-            .order_by(Torrent.version.desc())).scalars().all()
-        current = next((t for t in torrents if t.status not in
-                        (TorrentStatus.SKIPPED, TorrentStatus.SUBMIT_FAILED)), None)
-        # 只取映射到「这一集」且属当前阶段的文件(合集/容器种子覆盖多集,is_active 处理 v2 切换)。
-        ep_files = db.execute(
-            select(VideoFile).join(Torrent, VideoFile.torrent_id == Torrent.id)
-            .where(VideoFile.episode_id == ep.id, VideoFile.is_active.is_(True),
-                   Torrent.is_preview.is_(want_preview))
-            .order_by(VideoFile.relative_path)).scalars().all()
-        ep_files = [f for f in ep_files if _file_exists(f.relative_path)]
+        current = tasks.get(ep.id)
+        ep_files = media[ep.id]
         synced_chapter = (
-            not want_preview and ep.type == EpisodeType.REGULAR
-            and ep.bgmtv_ep_id is not None
+            not want_preview and ep.bgmtv_ep_id is not None
+            and (ep.type != EpisodeType.REGULAR or b.numbered)
         )
         if current is None and not ep_files and not synced_chapter:
             continue   # 非 bgm.tv 章节且当前阶段无任何内容 → 不列
@@ -879,7 +890,7 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
                 except ValueError:
                     pass
         eps_out.append({
-            "id": ep.id, "number": ep.number, "type": ep.type.value, "title": None if want_preview else ep.title,
+            "id": ep.id, "number": ep.number, "type": ep.type.category, "chapter_role": ep.type.value, "title": None if want_preview else ep.title,
             "air_date": None if want_preview else ep.air_date,   # 每集精确放送日(bgm.tv 章节同步)
             "status": "missing" if archived_without_file
                       else (current.status.value if current else
@@ -891,7 +902,7 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
     known_numbers = {e["number"] for e in eps_out if e["type"] == "regular"}
     # 缺集占位:仅正式阶段 + tv 番剧 + 已知总集数时,把没有的正片集号渲染为"未下载"(补全入口依据)。
     # 先行阶段只展示已有先行内容,不铺满占位;movie/ova 没有"正片集"概念,不补占位。
-    if not want_preview and b.eps_total and b.kind == Kind.TV:
+    if not want_preview and b.eps_total and b.numbered:
         regular = [e for e in eps_out if e["type"] == "regular"]
         others = [e for e in eps_out if e["type"] != "regular"]
         # 占位区间用 bangumi 编号(续作 ep_start=13 → 铺 13-25,而非永远等不来的 1-12)
@@ -903,6 +914,9 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
                                 "torrent_id": None, "files": []})
         regular.sort(key=lambda e: (e["number"] is None, e["number"]))
         eps_out = regular + others
+
+    if episode_type is not None:
+        eps_out = [ep for ep in eps_out if ep["type"] == episode_type]
 
     # 未匹配文件:登记进库但没解析到单集的视频(剧场版/合集/解析失败),也要展示,别让它隐身
     unmapped = db.execute(
@@ -923,6 +937,7 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
         "title": b.title, "title_original": b.title_original,
         "year": b.year, "season": b.season_str, "studio": b.studio, "score": b.score,
         "summary": b.summary, "airing_status": broadcast_status(b, dated, aired), "kind": b.kind.value,
+        "numbered": b.numbered, "kind_manual": b.kind_manual,
         "eps_total": b.eps_total, "poster": _poster_url(b),
         "backdrop": f"/data/{b.backdrop_path}" if b.backdrop_path else None,
         "bgmtv_subject_id": b.bgmtv_subject_id, "tmdb_id": b.tmdb_id,
@@ -1186,7 +1201,10 @@ def approve_auto_review(bangumi_id: int, log_id: int, db: Session = Depends(get_
     ranks = auto_best._current_ranks(db, b.id, preview)
     reserved = auto_best._reserved_episodes(db, b.id, preview)
     eligible = []
+    from app.parsers.title_parser import parse
     for candidate in proposals:
+        if not b.numbered or parse(candidate.get("title") or "", work_kind=b.kind.value).ep_type != "regular":
+            continue  # 旧版建议可能曾把特典合集当作同号正片
         if auto_best._candidate_preview(candidate, b) != preview:
             continue
         eps = set(candidate.get("episodes") or [])
@@ -1306,11 +1324,12 @@ def series(bangumi_id: int, db: Session = Depends(get_db)):
     if len(chain) < 2:
         return []
     ids = [x["subject_id"] for x in chain]
-    local = {row[1]: row[0] for row in db.execute(
-        select(Bangumi.id, Bangumi.bgmtv_subject_id)
+    local = {row[1]: (row[0], row[2].value) for row in db.execute(
+        select(Bangumi.id, Bangumi.bgmtv_subject_id, Bangumi.kind)
         .where(Bangumi.bgmtv_subject_id.in_(ids))).all()}
     labels = series_labels([x["title"] for x in chain])
-    return [{**x, "label": labels[i], "local_id": local.get(x["subject_id"]),
+    return [{**x, "label": labels[i], "local_id": local[x["subject_id"]][0] if x["subject_id"] in local else None,
+             "kind": local[x["subject_id"]][1] if x["subject_id"] in local else x.get("kind"),
              "current": x["subject_id"] == b.bgmtv_subject_id}
             for i, x in enumerate(chain)]
 
@@ -1369,11 +1388,14 @@ def update_bangumi(bangumi_id: int, payload: dict, db: Session = Depends(get_db)
             b.ep_start = max(1, int(payload["ep_start"]))
         except (TypeError, ValueError):
             raise HTTPException(400, "ep_start 非法") from None
-    if "kind" in payload:
+    if "kind" in payload and payload["kind"] == "auto":
+        b.kind_manual = False
+    elif "kind" in payload:
         try:
             b.kind = Kind(str(payload["kind"]).lower())
+            b.kind_manual = True
         except ValueError:
-            raise HTTPException(400, "kind 非法(tv/movie/ova)") from None
+            raise HTTPException(400, "kind 非法(tv/web/movie/ova/auto)") from None
     if "auto_best" in payload:
         b.auto_best = bool(payload["auto_best"])
     if "auto_mode" in payload:
@@ -1387,7 +1409,7 @@ def update_bangumi(bangumi_id: int, payload: dict, db: Session = Depends(get_db)
     if "auto_download_disabled" in payload:
         b.auto_download_disabled = bool(payload["auto_download_disabled"])
     db.commit()
-    return {"ok": True, "season_number": b.season_number, "kind": b.kind.value,
+    return {"ok": True, "season_number": b.season_number, "kind": b.kind.value, "kind_manual": b.kind_manual,
             "auto_best": b.auto_best, "auto_mode": b.auto_mode, "bd_owned": b.bd_owned,
             "auto_download_disabled": b.auto_download_disabled}
 

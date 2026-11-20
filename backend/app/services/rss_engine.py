@@ -70,8 +70,18 @@ def _dedup_verdict(db: Session, sub: Subscription, parsed: ParsedTitle,
     best_ver: dict = {}       # 集号 → 已有最高版本
     best_row: dict = {}       # 集号 → 该版本对应种子(报因用)
     for t in rows:
-        for e in (t.parsed_json or {}).get("episodes") or []:
-            if e in ep_set and t.version > best_ver.get(e, 0):
+        cached = t.parsed_json or {}
+        overlap = ep_set.intersection(cached.get("episodes") or [])
+        if not overlap:
+            continue
+        old_role = cached.get("chapter_role") or cached.get("ep_type")
+        if "chapter_role" not in cached:
+            previous = parse(t.title_raw, work_kind=sub.bangumi.kind.value)
+            old_role = previous.chapter_role or previous.ep_type
+        if old_role != (parsed.chapter_role or parsed.ep_type):
+            continue
+        for e in overlap:
+            if t.version > best_ver.get(e, 0):
                 best_ver[e] = t.version
                 best_row[e] = t
     fresh = [e for e in ep_set
@@ -125,14 +135,15 @@ def _auto_detect_offset(db: Session, sub: Subscription, parsed: ParsedTitle) -> 
              sub.id, sub.episode_offset, n, start, start + total - 1)
 
 
-def _ensure_episodes(db: Session, bangumi_id: int, numbers: list[float]) -> list[Episode]:
+def _ensure_episodes(db: Session, bangumi_id: int, numbers: list[float],
+                     ep_type: EpisodeType = EpisodeType.REGULAR) -> list[Episode]:
     eps: list[Episode] = []
     for n in numbers:
         ep = db.execute(select(Episode).where(
-            Episode.bangumi_id == bangumi_id, Episode.type == EpisodeType.REGULAR,
+            Episode.bangumi_id == bangumi_id, Episode.type == ep_type,
             Episode.number == n)).scalar_one_or_none()
         if ep is None:
-            ep = Episode(bangumi_id=bangumi_id, number=n, type=EpisodeType.REGULAR)
+            ep = Episode(bangumi_id=bangumi_id, number=n, type=ep_type)
             db.add(ep)
             db.flush()
         eps.append(ep)
@@ -146,7 +157,7 @@ def process_item(db: Session, sub: Subscription, item: RssItem) -> Torrent | Non
     if db.execute(select(Torrent.id).where(Torrent.guid == item.guid)).first():
         return None
 
-    parsed = parse(item.title)
+    parsed = parse(item.title, work_kind=sub.bangumi.kind.value)
     is_preview = _is_preview(sub, parsed, item.published_at)
     torrent = Torrent(
         subscription_id=sub.id, guid=item.guid, title_raw=item.title,
@@ -176,8 +187,17 @@ def process_item(db: Session, sub: Subscription, item: RssItem) -> Torrent | Non
     db.flush()
     from app.services.events import emit
     try:
-        _auto_detect_offset(db, sub, parsed)
-        for ep in _ensure_episodes(db, sub.bangumi_id, _effective_episodes(sub, parsed.episodes)):
+        ep_type = EpisodeType(parsed.chapter_role or parsed.ep_type)
+        numbers = parsed.episodes
+        if sub.bangumi.kind.value == "movie" and ep_type == EpisodeType.BONUS_MOVIE:
+            numbers = []
+        elif ep_type == EpisodeType.REGULAR:
+            if not sub.bangumi.numbered:
+                numbers = []
+            elif not is_preview:
+                _auto_detect_offset(db, sub, parsed)
+                numbers = _effective_episodes(sub, numbers)
+        for ep in _ensure_episodes(db, sub.bangumi_id, numbers, ep_type):
             db.add(TorrentEpisode(torrent_id=torrent.id, episode_id=ep.id))
         db.flush()
     except Exception as e:  # noqa: BLE001 — 建集失败别让种子永久卡 PENDING(无回收路径,重试可救)

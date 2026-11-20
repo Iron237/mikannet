@@ -32,6 +32,7 @@ class TorrentResult:
     seeders: int | None = None
     leechers: int | None = None
     group_hint: str | None = None   # mikan 字幕组名(标题里常无组名时兜底)
+    source_category: str | None = None     # 上游发布栏目，与作品形态独立
 
 
 @dataclass
@@ -43,7 +44,7 @@ class SeriesHit:
 
 
 # ---- 工具 ------------------------------------------------------------------
-_SIZE_RE = re.compile(r"([\d.]+)\s*([KMGT]i?B)", re.I)
+_SIZE_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?|\.\d+)\s*([KMGT]i?B)(?![A-Za-z])", re.I)
 _UNIT = {
     "B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4,
     "KIB": 1024, "MIB": 1024**2, "GIB": 1024**3, "TIB": 1024**4,
@@ -84,6 +85,7 @@ def search_nyaa(keyword: str) -> list[TorrentResult]:
             page_url=e.get("id") or e.get("guid"),
             size=_parse_size(e.get("nyaa_size")),
             published_at=_published(e),
+            source_category=e.get("nyaa_category"),
             seeders=int(e.get("nyaa_seeders") or 0),
             leechers=int(e.get("nyaa_leechers") or 0)))
     return out
@@ -119,6 +121,7 @@ def search_dmhy(keyword: str) -> list[TorrentResult]:
             title=e.title.strip(), source="dmhy",
             torrent_url=torrent_url, magnet=magnet,
             page_url=e.get("link"), size=size,
+            source_category=next((tag.get("term") for tag in e.get("tags", []) if tag.get("term")), None),
             published_at=_published(e)))
     return out
 

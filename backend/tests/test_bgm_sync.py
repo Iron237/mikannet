@@ -162,3 +162,31 @@ def test_past_episode_date_correction_not_reported(db, monkeypatch):
     monkeypatch.setattr(bgm_sync.bgmtv_client, "episodes",
                         lambda sid, ep_type=0: [_ep(7001, 1, None, "2020-01-08")])
     assert bgm_sync.sync_bgmtv_episodes(db, b) == []
+
+
+def test_bangumi_types_keep_independent_numbers_and_ova_coverage(db, monkeypatch):
+    from app.api.bangumi import detail, library, update_bangumi
+    from app.models import Kind
+
+    b = Bangumi(title="FLCL", kind=Kind.OVA, eps_total=6, year=2000, bgmtv_subject_id=822)
+    db.add(b)
+    db.flush()
+    chapters = [BgmtvEpisode(100 + n, 0, float(n), str(n), None, None) for n in range(1, 7)]
+    chapters += [BgmtvEpisode(200 + t, t, 1, str(t), None, None) for t in range(1, 7)]
+    def upstream(sid, ep_type=None):
+        assert sid == 822 and ep_type is None
+        return chapters
+    monkeypatch.setattr(bgm_sync.bgmtv_client, "episodes", upstream)
+    for _ in range(2):
+        bgm_sync.sync_bgmtv_episodes(db, b)
+    assert len(b.episodes) == 12
+    rows = detail(b.id, "official", db, episode_type="credits")["episodes"]
+    assert {(e["type"], e["chapter_role"], e["number"]) for e in rows} == {
+        ("credits", "opening", 1), ("credits", "ending", 1)}
+    assert len(detail(b.id, "official", db, episode_type="regular")["episodes"]) == 6
+    assert library(db, False, year=2000, kind=Kind.OVA)[0]["numbered"]
+    assert library(db, False, year=2000, kind=Kind.MOVIE) == []
+    update_bangumi(b.id, {"kind": "web"}, db)
+    assert b.kind_manual and b.kind == Kind.WEB
+    update_bangumi(b.id, {"kind": "auto"}, db)
+    assert not b.kind_manual

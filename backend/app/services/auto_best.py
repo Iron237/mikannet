@@ -84,13 +84,13 @@ def _quality_score(title: str) -> int:
     return score
 
 
-def _candidate(subgroup_id: str, subgroup_name: str | None, st) -> dict | None:
+def _candidate(subgroup_id: str, subgroup_name: str | None, st, work_kind: str | None = None) -> dict | None:
     """字幕组种子 → 候选(严格过滤:分辨率必须等于目标 + 含偏好字幕);不合格返回 None。"""
     if not st.torrent_url:
         return None
-    p = parse(st.title)
+    p = parse(st.title, work_kind=work_kind)
     # SP/OVA/OP·ED/PV 等非正片单发不作为正片候选(否则会被当正片集下载,与真正片撞集号)
-    if p.ep_type != "regular" and not p.is_batch:
+    if p.ep_type != "regular":
         return None
     if not p.episodes and not p.is_batch:
         return None
@@ -217,7 +217,7 @@ def _submit_candidate(db: Session, sub: Subscription, c: dict) -> bool:
         db.flush()
         _submit(db, existing.subscription, existing)
         return existing.status == TorrentStatus.DOWNLOADING
-    p = parse(c["title"])
+    p = parse(c["title"], work_kind=sub.bangumi.kind.value)
     is_prev = _candidate_preview(c, sub.bangumi)
     parsed_json = p.to_dict()
     if "episode_number_map" in c:
@@ -256,13 +256,16 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
         if not is_mounted():
             return {"bangumi": bangumi.id, "title": bangumi.title, "submitted": 0,
                     "reason": "storage_unavailable", "note": "媒体库尚未挂载，暂缓补全"}
+    if not bangumi.numbered:
+        return {"bangumi": bangumi.id, "title": bangumi.title, "reason": "standalone",
+                "submitted": 0, "note": "独立影片或未确认分集的 OVA，请按整部作品选择发布"}
     do_upgrade = do_upgrade and settings.auto_dl_prefer_bd
 
     detail = mikan_client.get_bangumi(bangumi.mikan_bangumi_id)
     cands: list[dict] = []
     for sg in detail.subgroups:
         for st in sg.torrents:
-            c = _candidate(sg.subgroup_id, sg.name, st)
+            c = _candidate(sg.subgroup_id, sg.name, st, bangumi.kind.value)
             if c and c["episodes"]:
                 cands.append(c)
     if not cands:

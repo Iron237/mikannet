@@ -392,6 +392,20 @@ def test_large_overlapping_bd_batch_leaves_room_for_web_single(db, monkeypatch):
     releases = [candidate("BD-pack", "BD", [1, 2, 3, 4]), candidate("web-single", "Web", [4])]
     group = SimpleNamespace(subgroup_id="test", name="test", torrents=releases)
     monkeypatch.setattr(auto_best.mikan_client, "get_bangumi", lambda _: SimpleNamespace(subgroups=[group]))
-    monkeypatch.setattr(auto_best, "_candidate", lambda _, __, value: value.copy())
+    monkeypatch.setattr(auto_best, "_candidate", lambda _group, _name, value, _kind: value.copy())
     result = auto_best.scan_bangumi(db, b, submit=False)
     assert [c["guid"] for c in result["_proposals"]] == ["web-single"] and not result["gaps"]
+
+
+def test_old_review_does_not_submit_a_special_batch(db, monkeypatch):
+    from app.services import auto_best
+    show = Bangumi(title="编号回放", eps_total=12)
+    db.add(show)
+    db.flush()
+    proposal = {"guid": "old-sp", "episodes": [1, 2], "source": "BD", "title": "Show SP01-SP02"}
+    row = AutoScanLog(bangumi_id=show.id, mode="review", trigger="manual",
+                      result_json={"proposals": [proposal]})
+    db.add(row)
+    db.flush()
+    monkeypatch.setattr(auto_best, "_submit_candidate", lambda *_: pytest.fail("特典被提交为正片"))
+    assert bangumi_api.approve_auto_review(show.id, row.id, db)["submitted"] == 0

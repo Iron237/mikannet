@@ -4,7 +4,7 @@
 """
 import hashlib
 import logging
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -38,9 +38,9 @@ def search(keyword: str):
             for r in results]
 
 
-def _chips(title: str, group_hint: str | None) -> dict:
+def _chips(title: str, group_hint: str | None, work_kind: str | None = None) -> dict:
     from app.parsers.title_parser import detect_subtitle_tags, episode_label, parse
-    p = parse(title)
+    p = parse(title, work_kind=work_kind)
     return {
         "group": p.group or group_hint,
         "resolution": p.resolution,
@@ -48,48 +48,61 @@ def _chips(title: str, group_hint: str | None) -> dict:
         "version": p.version,
         "is_batch": p.is_batch,
         "source": p.source,                 # Web / BD
-        "ep_type": p.ep_type,               # regular/special/credits/trailer/other
+        "ep_type": None if p.mixed_content else p.ep_type, "chapter_role": p.chapter_role,
+        "mixed_content": p.mixed_content,
         "subtitle_tags": detect_subtitle_tags(title),
     }
 
 
-def _torrent_dict(t) -> dict:
+def _torrent_dict(t, work_kind=None) -> dict:
+    chips = _chips(t.title, t.group_hint, work_kind)
+    if t.source == "dmhy" and t.source_category in {"漫畫", "漫画", "動漫音樂", "动漫音乐", "遊戲", "游戏"}:
+        # 音乐碟的 OP、漫画卷数不能假装是视频章节。
+        chips.update(ep_type=None, chapter_role=None, episode=None)
     return {
-        "title": t.title, "source": t.source,
+        "title": t.title, "source": t.source, "source_category": t.source_category,
         "torrent_url": t.torrent_url, "magnet": t.magnet, "page_url": t.page_url,
         "size": t.size,
         "published_at": t.published_at.isoformat() if t.published_at else None,
         "seeders": t.seeders, "leechers": t.leechers,
-        "chips": _chips(t.title, t.group_hint),
+        "chips": chips,
     }
 
 
 @router.get("/multi")
-def multi_search(source: str, keyword: str = "", bangumi_id: int | None = None):
+def multi_search(source: str, keyword: str = "", bangumi_id: int | None = None,
+                 episode_type: Literal["regular", "special", "credits", "trailer", "other"] | None = None,
+                 source_category: str | None = None, db: Session = Depends(get_db)):
     """多源搜索(搜索页)。
     - nyaa / dmhy:keyword → 种子级结果。
     - mikan:未给 bangumi_id → 返回命中的番剧列表(选海报);给了 → 返回该番剧全部种子。
     返回 {source, series:[...], current_series:{...}|None, torrents:[...]}。
     """
     from app.clients import sources
+    def results(torrents, work_kind=None):
+        rows = [_torrent_dict(t, work_kind) for t in torrents
+                if not source_category or t.source_category == source_category]
+        return [r for r in rows if not episode_type or r["chips"]["ep_type"] == episode_type]
+
     src = source.lower()
     try:
         if src == "nyaa":
             torrents = sources.search_nyaa(keyword) if keyword.strip() else []
             return {"source": src, "series": [], "current_series": None,
-                    "torrents": [_torrent_dict(t) for t in torrents]}
+                    "torrents": results(torrents)}
         if src == "dmhy":
             torrents = sources.search_dmhy(keyword) if keyword.strip() else []
             return {"source": src, "series": [], "current_series": None,
-                    "torrents": [_torrent_dict(t) for t in torrents]}
+                    "torrents": results(torrents)}
         if src == "mikan":
             if bangumi_id:
                 hit, torrents = sources.mikan_bangumi_torrents(bangumi_id)
+                work_kind = db.scalar(select(Bangumi.kind).where(Bangumi.mikan_bangumi_id == bangumi_id))
                 return {
                     "source": src, "series": [],
                     "current_series": {"mikan_bangumi_id": hit.mikan_bangumi_id, "title": hit.title,
                                        "cover": f"/api/search/cover?path={hit.cover_url}" if hit.cover_url else None},
-                    "torrents": [_torrent_dict(t) for t in torrents]}
+                    "torrents": results(torrents, work_kind)}
             hits = sources.search_mikan_series(keyword) if keyword.strip() else []
             return {
                 "source": src, "current_series": None, "torrents": [],
@@ -114,6 +127,7 @@ def bangumi_detail(mikan_bangumi_id: int, db: Session = Depends(get_db)):
         raise HTTPException(502, f"Mikan 番剧页获取失败:{e}") from e
     local = db.execute(select(Bangumi).where(
         Bangumi.mikan_bangumi_id == mikan_bangumi_id)).scalar_one_or_none()
+    work_kind = local.kind.value if local else None
     subscriptions = {s.mikan_subgroup_id: s for s in local.subscriptions} if local else {}
     release_filter = preferred_release_filter()
     return {
@@ -132,9 +146,9 @@ def bangumi_detail(mikan_bangumi_id: int, db: Session = Depends(get_db)):
             "torrent_count": len(g.torrents),
             "caps": caps, "recommendation": recommendation,
             "recent_titles": [t.title for t in g.torrents[:5]],   # 兼容旧前端
-            "recent": [{"title": t.title, "chips": _chips(t.title, g.name)}
+            "recent": [{"title": t.title, "chips": _chips(t.title, g.name, work_kind)}
                        for t in g.torrents[:5]],
-        } for g, caps, recommendation in summarize_groups(d.subgroups, release_filter=release_filter)],
+        } for g, caps, recommendation in summarize_groups(d.subgroups, release_filter=release_filter, work_kind=work_kind)],
     }
 
 
@@ -160,10 +174,11 @@ def preview(bangumi_id: int, subgroup_id: str, include: str = "", exclude: str =
         episode_offset = saved.episode_offset if saved else None
     expected_start = local.ep_start if local and local.ep_start and local.eps_total and local.eps_total > 0 else None
     expected_count = local.eps_total if expected_start is not None else None
+    work_kind = local.kind.value if local else None
     items = mikan_client.fetch_rss(bangumi_id, subgroup_id)
     out = []
     for it in items:
-        parsed = parse(it.title)
+        parsed = parse(it.title, work_kind=work_kind)
         ok, reason = passes_filters(it.title, parsed, inc, exc, exclude_batch, release_filter)
         is_preview = is_preview_release(parsed.is_preview, local.air_date if local else None,
                                         it.published_at.date() if it.published_at else None)
@@ -185,7 +200,7 @@ def preview(bangumi_id: int, subgroup_id: str, include: str = "", exclude: str =
             "episode_coverage": {"expected_start": expected_start, "expected_count": expected_count,
                                  "canonical_numbers": canonical},
             "is_batch": parsed.is_batch, "version": parsed.version,
-            "chips": _chips(it.title, None),    # 集号/分辨率/字幕语言/片源/合集/版本(tag 化展示)
+            "chips": _chips(it.title, None, work_kind),    # 集号/分辨率/字幕语言/片源/合集/版本(tag 化展示)
             "pass": ok, "reason": reason,
         })
     out.sort(key=lambda x: x["published_at"] or "", reverse=True)

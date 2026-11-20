@@ -499,3 +499,72 @@ def test_add_torrent_idempotent_on_409(monkeypatch):
     c = qb.QbClient()
     c._client = _Client()
     assert c.add_torrent(b"whatever", "/downloads/x") == "deadbeef"
+
+def test_rss_and_file_matching_keep_each_unit_in_its_namespace(db, sub):
+    from app.models import Episode, EpisodeType
+    from app.services.postprocess import _match_episode
+
+    sub.bangumi.eps_total = 12
+    sub.bangumi.ep_start = 13
+    for tag, kind in (("SP01", EpisodeType.SPECIAL), ("NCOP01", EpisodeType.OPENING),
+                      ("NCED01", EpisodeType.ENDING), ("OAD01", EpisodeType.BONUS_OVA)):
+        t = rss_engine.process_item(db, sub, item(tag, f"[组] 测试 {tag} [1080p]"))
+        assert t.status == TorrentStatus.DOWNLOADING
+        assert sub.episode_offset == 0
+        eid = _match_episode(db, t, f"测试 {tag}.mkv")
+        assert (db.get(Episode, eid).type, db.get(Episode, eid).number) == (kind, 1)
+    regular = rss_engine.process_item(db, sub, item("ep1", "[组] 测试 - 01 [1080p]"))
+    assert regular.status == TorrentStatus.DOWNLOADING
+    eid = _match_episode(db, regular, "测试 01.mkv")
+    assert (db.get(Episode, eid).type, db.get(Episode, eid).number) == (EpisodeType.REGULAR, 13)
+    assert db.get(Episode, _match_episode(db, regular, "NCED01.mkv")).type == EpisodeType.ENDING
+    assert rss_engine.process_item(db, sub, item("ep1-alt", "[组] 测试 - 01 [1080p]")).status == TorrentStatus.SKIPPED
+
+
+def test_multisource_search_keeps_publisher_category_separate(db, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from app.api.search import multi_search
+    from app.clients import sources
+
+    assert sources._parse_size("file.GB.mkv") is None
+    assert sources._parse_size("file.GB.mkv 大小 1.5 GiB") == int(1.5 * 1024**3)
+    xml = """<rss version="2.0"><channel>
+      <item><title>测试 TV+OVA [1983-1998]</title><category>季度全集</category></item>
+      <item><title>测试 NCOP01</title><category>動畫</category></item>
+      <item><title>测试 OP01</title><category>動漫音樂</category></item>
+    </channel></rss>"""
+    @contextmanager
+    def source(_):
+        yield SimpleNamespace(get=lambda url: SimpleNamespace(text=xml, raise_for_status=lambda: None))
+    monkeypatch.setattr(sources, "make_client", source)
+    rows = multi_search("dmhy", "测试", db=db)["torrents"]
+    assert [(r["source_category"], r["chips"]["ep_type"]) for r in rows] == [
+        ("季度全集", None), ("動畫", "credits"), ("動漫音樂", None)]
+    assert rows[0]["chips"]["mixed_content"]
+    selected = multi_search("dmhy", "测试", episode_type="credits", source_category="動畫", db=db)
+    assert [r["chips"]["chapter_role"] for r in selected["torrents"]] == ["opening"]
+
+
+def test_numbered_ova_file_mapping_and_extras(db, sub):
+    from app.api import bangumi
+    from app.models import Episode, Kind
+    from app.parsers.title_parser import parse
+    from app.services.library_scan import _map_episode
+    from app.services.postprocess import _match_episode
+
+    show = sub.bangumi
+    show.kind, show.eps_total = Kind.OVA, 6
+    t = rss_engine.process_item(db, sub, item("flcl02", "FLCL OVA02 [BD 1080p]"))
+    eid = _match_episode(db, t, "FLCL OVA02.mkv")
+    assert db.get(Episode, eid).number == 2
+    assert db.get(Episode, eid).type.value == "regular"
+    assert _map_episode(db, show, t, parse("FLCL OVA02.mkv", work_kind="ova"), "FLCL OVA02.mkv") == eid
+    assert _match_episode(db, t, "FLCL NCOP01.mkv") != eid
+    assert bangumi._expected_episode_numbers(db, show) == list(range(1, 7))
+    t.is_batch = True
+    t.parsed_json = parse("TV+OVA 合集").to_dict()
+    assert _match_episode(db, t, "01.mkv") is None
+    show.kind = Kind.MOVIE
+    assert _match_episode(db, t, "FLCL 劇場版 2024.mkv") is None
+    assert bangumi._expected_episode_numbers(db, show) == []

@@ -138,10 +138,11 @@ def test_stdio_management_and_read_only(upstream):
 
 
 def test_library_period_navigation(upstream, database):
+    from app.models import Kind
     with database.begin() as db:
         db.add_all([
             Bangumi(title="Spring Date", air_date="2026-04-18", year=2025),
-            Bangumi(title="Autumn Tag", season_str="2026秋"),
+            Bangumi(title="Autumn Tag", season_str="2026秋", kind=Kind.WEB),
             Bangumi(title="Year Only", year=2026, air_date="2026-14-01"),
             Bangumi(title="Spring Month", air_date="2025-05"),
         ])
@@ -169,6 +170,8 @@ def test_library_period_navigation(upstream, database):
             assert await titles(quarter=2) == {"Spring Date", "Spring Month"}
             assert await titles(year=2025, quarter=1) == set()
             assert await titles(unknown_date=True) == {"Fixture"}
+            assert await titles(year=2026, quarter=4, kind="web") == {"Autumn Tag"}
+            assert not await titles(kind="movie")
             assert await titles(year=2026, unknown_date=True) == {"Year Only"}
             assert (await session.call_tool("list_library", {"quarter": 5})).isError
             conflict = await session.call_tool("list_library", {"quarter": 2, "unknown_date": True})

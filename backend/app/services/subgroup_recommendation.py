@@ -33,7 +33,7 @@ def publication_order(published: str | None) -> int:
     return year * 10000 + month * 100 + day
 
 
-def summarize_groups(groups, *, today: date | None = None, release_filter: dict[str, str] | None = None) -> list[tuple]:
+def summarize_groups(groups, *, today: date | None = None, release_filter: dict[str, str] | None = None, work_kind: str | None = None) -> list[tuple]:
     release_filter = release_filter or preferred_release_filter()
     today = today or datetime.now(timezone(timedelta(hours=8))).date()
     start = int((today - timedelta(days=27)).strftime("%Y%m%d"))
@@ -46,7 +46,7 @@ def summarize_groups(groups, *, today: date | None = None, release_filter: dict[
         latest = 0
         has_batch = False
         for release in group.torrents:
-            parsed = parse(release.title)
+            parsed = parse(release.title, work_kind=work_kind)
             tags = detect_subtitle_tags(release.title)
             languages.update(tags)
             if parsed.resolution:

@@ -57,3 +57,10 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 在装有后端与 MCP 依赖的测试环境执行 `python -m pytest -q agent-mcp/tests`。测试对照 FastAPI 路由和工具 schema，并通过真实 stdio 客户端在临时数据库上验证写入、只读模式与错误反馈。新增功能的同步要求见仓库根目录的 [AGENTS.md](../AGENTS.md)。
 
 工具参数有意变化时，从项目根目录运行 `python agent-mcp/tests/test_contract.py --update`，审阅 `tool-inputs.jsonl` 中的字段、类型、默认值及必填项差异后一起提交。
+
+
+### 作品形态与章节导航
+
+`list_library` 支持组合 `kind`（tv、web、movie、ova）、`year` 和 `quarter`。`numbered` 表示该作品按分集计算进度。`get_anime` 的可选 `episode_type` 仅筛选 `episodes`，接受 regular、special、credits、trailer、other。旧字段 `type` 保留大类，`chapter_role` 可区分 opening、ending、bonus_ova、bonus_movie 和 mad。`assign_file` 接受具体类型。将 `update_anime_policy` 的 `body.kind` 设为具体形态会保留手动选择；传 auto 后下次元数据同步恢复自动分类。
+
+`search_releases` 可按 `source_category` 原文或 `episode_type` 筛选。动漫花园「季度全集」和 Nyaa「Anime - Raw」属于来源栏目；`chips.ep_type` 和 `chips.chapter_role` 来自发布标题与已知作品形态。混合包返回 `chips.mixed_content=true`，混合包和明确的非视频栏目返回空章节大类。

@@ -123,3 +123,25 @@ def test_corpus_accuracy():
     for t in failed[:10]:
         print(f"  {t[:90]}")
     assert rate >= 0.95, f"通过率 {rate:.1%} 低于 95%"
+
+
+def test_work_kind_and_chapter_number_are_independent():
+    from app.parsers.title_parser import ParsedTitle, episode_label
+
+    oad = "【动漫国字幕组】★01月新番[为美好的世界献上祝福！][第11话][OAD][1280x720]"
+    assert (parse(oad).chapter_role, parse(oad).episodes) == ("bonus_ova", [11])
+    ova = "[组] FLCL OVA02 [BD 1080p]"
+    assert (parse(ova, work_kind="ova").ep_type, parse(ova, work_kind="ova").episodes) == ("regular", [2])
+    assert parse("剧场版 样片 PV01").chapter_role == "trailer"
+    assert parse("Show S00E03.mkv").episodes == [3]
+    assert parse("Show S00E03.mkv").ep_type == "special"
+    assert parse("第11.5话 总集篇").ep_type == "special"
+    assert parse("[组] TV+OVA [1983-1998]").episodes == []
+    assert parse("[组] Show [01-12 + SP01]").episodes == list(range(1, 13))
+    assert parse("[组] Show [01-12 + SP01]").ep_type == "regular"
+    assert parse("Hunter X Hunter (1999) OVA3 Japanese DVD Release (Episodes 79-92)").episodes == list(range(79, 93))
+    assert parse("TV动画 (第1~4季)+OVA [01-12]").episodes == []
+    assert parse("Show [SP01-SP03]").episodes == [1, 2, 3]
+    assert parse("Show NCOP01v2").chapter_role == "opening"
+    assert not parse("[组] Show - 12 Fin [1080p]").is_batch
+    assert episode_label(ParsedTitle(episodes=[1, 3], is_batch=True)) == "01、03"

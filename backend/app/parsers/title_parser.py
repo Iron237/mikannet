@@ -31,19 +31,21 @@ class ParsedTitle:
     # 先行(抢先/先行配信版):标题带「先行」标记。发布日兜底(早于开播日)由 rss_engine 补判。
     is_preview: bool = False
     confidence: float = 0.0
+    mixed_content: bool = False
+    chapter_role: str | None = None  # 保留 OP/ED、附篇 OVA 等各自的编号空间
 
     def to_dict(self) -> dict:
-        return {"episodes": self.episodes, "version": self.version, "is_batch": self.is_batch,
+        return {"episodes": self.episodes, "version": self.version, "is_batch": self.is_batch, "mixed_content": self.mixed_content,
                 "resolution": self.resolution, "group": self.group, "source": self.source,
-                "ep_type": self.ep_type, "is_preview": self.is_preview,
+                "ep_type": self.ep_type, "chapter_role": self.chapter_role, "is_preview": self.is_preview,
                 "confidence": self.confidence}
 
     @classmethod
     def from_dict(cls, d: dict) -> "ParsedTitle":
         return cls(episodes=d.get("episodes") or [], version=d.get("version", 1),
-                   is_batch=d.get("is_batch", False), resolution=d.get("resolution"),
+                   is_batch=d.get("is_batch", False), mixed_content=d.get("mixed_content", False), resolution=d.get("resolution"),
                    group=d.get("group"), source=d.get("source"),
-                   ep_type=d.get("ep_type", "regular"), is_preview=d.get("is_preview", False),
+                   ep_type=d.get("ep_type", "regular"), chapter_role=d.get("chapter_role"), is_preview=d.get("is_preview", False),
                    confidence=d.get("confidence", 0.0))
 
 
@@ -60,9 +62,9 @@ def _preprocess(title: str) -> str:
 
 # ---- 自定义规则 -------------------------------------------------------------
 # 多部整理合集 / 季度合集关键词(此类条目无单集概念)
-_BATCH_KEYWORDS = re.compile(r"整理搬运|合集|全集|Batch|BOX(?:\d|\b)|Fin\b", re.I)
+_BATCH_KEYWORDS = re.compile(r"整理搬运|合集|全集|Batch|BOX(?:\d|\b)", re.I)
 # 集数范围:[01-12]、[25-48END]、[13-18TV]、【01-24】→ 合集
-_RANGE = re.compile(r"[\[\s](\d{1,4})\s*-\s*(\d{1,4})(?:\s*(?:END|Fin|完|TV|v\d))?[\]\s]", re.I)
+_RANGE = re.compile(r"(?:^|[\[(\s])(?:Episodes?\s+)?(\d{1,4})\s*[-~～–]\s*(\d{1,4})(?:\s*(?:END|Fin|完|TV|v\d))?(?=$|[\])\s])", re.I)
 # 版本:08v2 / [12 v2] / [V2] / S01v2 / [V2修复版](后跟中文)/ [MP4]V2(前是 ]、串尾)
 _EP_VERSION = re.compile(r"(?<=\d)v(\d)\b", re.I)
 _TAG_VERSION = re.compile(r"[\[\]\s(]v(\d)(?=[\])\s]|[^\x00-\x7f]|$)", re.I)
@@ -106,6 +108,21 @@ _EP_OTHER = re.compile(
 # 先行(抢先/先行配信版):标题带「先行」即判(涵盖 先行版/先行配信/先行上映/abema先行版)。
 # 正片是官方开播后的正常发布(无此标记),两者分流去重、分开归档。
 _PREVIEW = re.compile(r"先行|アドバンス先行", re.I)
+
+
+# 制作组常用的单元号：能区分同属 credits 的 NCOP01 与 NCED01。
+_UNIT = re.compile(
+    r"(?<![A-Za-z0-9])(?P<tag>NCOP|NCED|OP|ED|OVA|OAD|OAV|SP|PV|CM|MAD)"
+    r"(?:[ ._-]*(?P<num>\d{1,3}(?:\.\d{1,2})?)(?:v\d+)?(?![\dA-Za-z]))?(?![A-Za-z0-9])", re.I)
+_UNIT_ROLES = {"OP": "opening", "NCOP": "opening", "ED": "ending", "NCED": "ending",
+               "OVA": "bonus_ova", "OAD": "bonus_ova", "OAV": "bonus_ova",
+               "SP": "special", "PV": "trailer", "CM": "trailer", "MAD": "mad"}
+_ROLE_CATEGORY = {"opening": "credits", "ending": "credits", "bonus_ova": "special",
+                  "bonus_movie": "special", "mad": "other"}
+_MOVIE = re.compile(r"剧场版|劇場版|映画|电影|電影|\b(?:movie|eiga|gekijou?ban)\b", re.I)
+_S00 = re.compile(r"(?<![A-Za-z0-9])S00E(\d{1,3})(?!\d)", re.I)
+_RECAP = re.compile(r"总集篇|總集篇|総集編|\brecap\b", re.I)
+_MIXED = re.compile(r"(?:TV(?:动画|動畫)?(?:\s*\([^)]{1,40}\))?\s*[+＋&]\s*(?:OVA|OAD|SP|剧场版|劇場版)|整理搬运|整理搬運)", re.I)
 
 
 def _detect_ep_type(t: str) -> str:
@@ -176,7 +193,7 @@ def _parse_rules(title: str) -> ParsedTitle:
     range_m = None
     for m in _RANGE.finditer(t):
         a, b = int(m.group(1)), int(m.group(2))
-        if a < b and b - a <= 300 and not _DATE_LIKE.search(m.group(0)):
+        if a < b and not (1900 <= a <= 2099 or 1900 <= b <= 2099) and b - a <= 300 and not _DATE_LIKE.search(m.group(0)):
             range_m = (a, b)
             break
     if _BATCH_KEYWORDS.search(t) or range_m:
@@ -185,7 +202,7 @@ def _parse_rules(title: str) -> ParsedTitle:
             # 已确认是合集,放宽范围提取:允许范围后跟汉字等(如 [01-12修正合集])
             for m in re.finditer(r"(\d{1,4})\s*[-~]\s*(\d{1,4})", t):
                 a, b = int(m.group(1)), int(m.group(2))
-                if a < b and b - a <= 300 and not _DATE_LIKE.search(m.group(0)):
+                if a < b and not (1900 <= a <= 2099 or 1900 <= b <= 2099) and b - a <= 300 and not _DATE_LIKE.search(m.group(0)):
                     range_m = (a, b)
                     break
         if range_m:
@@ -217,10 +234,7 @@ def _parse_rules(title: str) -> ParsedTitle:
             if ani.get("release_version"):
                 rv = ani["release_version"]
                 result.version = int(rv if isinstance(rv, str) else rv[0])
-            if len(result.episodes) == 2 and result.episodes[1] - result.episodes[0] > 1:
-                # anitopy 把范围解析成两个端点 → 合集
-                a, b = result.episodes
-                result.episodes = [float(n) for n in range(int(a), int(b) + 1)]
+            if len(result.episodes) > 1:
                 result.is_batch = True
             result.confidence = 1.0
             return result
@@ -245,9 +259,21 @@ def _parse_rules(title: str) -> ParsedTitle:
     return result
 
 
-def parse(title: str) -> ParsedTitle:
+def parse(title: str, *, work_kind: str | None = None) -> ParsedTitle:
     """规则解析;低置信度时(<0.5)尝试 LLM 兜底(需在设置里启用)。"""
+    # 「01-12 + SP」的正片范围有明示；附带 SP 的编号仍由各文件决定。
+    t = _preprocess(title)
+    main_pack = re.search(
+        r"(?<![\w.])(\d{1,3})\s*[-~～–]\s*(\d{1,3})\s*\]?\s*[+＋]\s*"
+        r"\[?\s*(?:SP|OVA|OAD|NCOP|NCED|特典)(?![A-Za-z])", t, re.I)
     result = _parse_rules(title)
+    if main_pack and not _MIXED.search(t):
+        lo, hi = map(int, main_pack.groups())
+        if 0 < lo <= hi and hi - lo <= 300 and _detect_ep_type(t[:main_pack.start()]) == "regular":
+            result.is_batch, result.ep_type = True, "regular"
+            result.episodes = [float(n) for n in range(lo, hi + 1)]
+            result.confidence = 0.9
+            return result
     # 解析后修正(压住误判):
     # 1) 仅弱特典描述(特别篇/特典/番外…)且带明确正片集号时,集号说了算 → 让位给正片
     #    (哆啦A梦「[109]…特别篇…」是正片第 109 话)。强标记(SP01/OVA/剧场版/OP·ED/PV)不让位。
@@ -260,6 +286,42 @@ def parse(title: str) -> ParsedTitle:
     # 2) 非正片里抽到的「年份」不是集号(如「剧场版 2023」≠ EP2023)→ 丢弃,留空待归类。
     if result.ep_type != "regular" and not result.is_batch:
         result.episodes = [e for e in result.episodes if not 1900 <= e <= 2099]
+    if _MIXED.search(t):
+        # 跨作品合集无法凭外层标题证明其中某季的集号，入库时逐文件匹配。
+        result.is_batch, result.mixed_content = True, True
+        result.ep_type, result.episodes = "other", []
+        return result
+    units = list(_UNIT.finditer(t))
+    # 优先处理节目附带的具体素材，例如「剧场版 PV01」或「OVA NCED01」。
+    unit = next((u for u in units if u["tag"].upper() not in ("OVA", "OAD", "OAV")), None)
+    unit = unit if unit is not None else next(iter(units), None)
+    role = _UNIT_ROLES[unit["tag"].upper()] if unit else None
+    if result.ep_type == "trailer" and role in (None, "bonus_ova", "special"):
+        role = "trailer"
+    elif role is None and result.ep_type == "special" and _MOVIE.search(t):
+        role = "bonus_movie"
+    if _RECAP.search(t) and role is None and result.ep_type in ("regular", "special"):
+        role = "special"
+    if m := _S00.search(t):
+        role = role or "special"
+        result.episodes = [float(m[1])]
+    if unit and unit["num"] and len(units) == 2:
+        last = units[1]
+        separator = t[unit.end():last.start()].strip()
+        if last["tag"].upper() == unit["tag"].upper() and last["num"] and separator in ("-", "~", "～", "–"):
+            lo, hi = float(unit["num"]), float(last["num"])
+            if lo.is_integer() and hi.is_integer() and 0 < hi - lo <= 300:
+                result.is_batch = True
+                result.episodes = [float(n) for n in range(int(lo), int(hi) + 1)]
+    if role:
+        if unit and unit["num"] and not result.is_batch:
+            result.episodes = [float(unit["num"])]
+        result.chapter_role = role
+        result.ep_type = _ROLE_CATEGORY.get(role, role)
+        if role == "bonus_ova" and work_kind == "ova":
+            result.chapter_role, result.ep_type = None, "regular"
+        if result.episodes:
+            result.confidence = max(result.confidence, 0.9)
     if result.confidence < 0.5:
         try:
             from app.clients.llm import parse_title as _llm
@@ -323,14 +385,14 @@ def detect_subtitle_tags(title: str) -> list[str]:
 def episode_label(p: ParsedTitle) -> str | None:
     """集数 chip 文案:单集补零 08、范围 01-12、无范围合集「合集」、未解析 None。"""
     eps = [e for e in p.episodes if isinstance(e, (int, float))]
-    if p.is_batch:
-        if eps:
-            lo, hi = int(min(eps)), int(max(eps))
-            return f"{lo:02d}-{hi:02d}" if lo != hi else f"{lo:02d}"
-        return "合集"
-    if len(eps) == 1:
-        n = eps[0]
+    if not eps:
+        return "合集" if p.is_batch else None
+
+    def label(n):
         return f"{int(n):02d}" if float(n).is_integer() else f"{n:g}"
-    if len(eps) > 1:
-        return f"{int(min(eps)):02d}-{int(max(eps)):02d}"
-    return None
+    numbers = sorted(set(eps))
+    if len(numbers) == 1:
+        return label(numbers[0])
+    if all(float(n).is_integer() for n in numbers) and numbers[-1] - numbers[0] == len(numbers) - 1:
+        return f"{label(numbers[0])}-{label(numbers[-1])}"
+    return "、".join(label(n) for n in numbers)

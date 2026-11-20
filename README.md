@@ -45,6 +45,13 @@ docker compose up -d --build
 2. 修改 `docker-compose.yml` 的 `downloads` 卷:删掉 CIFS `driver_opts`,改为 NAS 本地路径绑定
 3. NAS 上 `docker compose up -d`,启动对账会自动校正任务状态
 
+
+## 番剧库的形态与章节
+
+番剧库支持用作品形态（TV、网络动画、剧场版、OVA / OAD）与首播年份、季度组合查找。详情页按正片、特别篇、OP / ED、预告及其他特典导航。片头 01、片尾 01 与正片 01 分别归档。网络首播的形态由作品元数据提供；WebRip、BDRip 描述的是当前文件的片源。
+
+独立多集 OVA 依条目的总集数计算进度，例如《FLCL》有 6 集本篇。在 TV 条目中标为 OAD 的附篇单独计数。剧场版及未确认分集的 OVA 保留影片版本视图。来源标为「季度全集」的发布可能包含 TV 和 OVA，跨作品合集按文件识别。日期范围不作为一季的覆盖范围。明确的「01–12 + SP」可用于正片补全。历史条目可在刷新元数据后取得新形态；手动设定可通过「恢复自动分类」解除。[Bangumi 章节规范](https://github.com/bangumi/api/blob/master/open-api/v0.yaml) · [蜜柑与动漫国字幕组的 OAD 实例](https://mikanani.me/Home/Bangumi/671) · [动漫花园混合合集](https://share.dmhy.org/topics/list/user_id/691376)
+
 ## 番剧库与补全
 
 在番剧库按首播年份和季度筛选，可以叠加标题、连载状态和片源。正式正片与先行剪辑分别计数。「有更新」和资源策略根据正式版实盘覆盖判断。正式章节日期齐全时，播完状态以放送日期为准。

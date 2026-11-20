@@ -9,7 +9,7 @@
 _Avoid_: 动画、节目、剧集(剧集指单集)
 
 **番剧类型 (Kind)**:
-番剧整体的形态:`tv`(连载剧集)、`movie`(整部就是剧场版电影,无 TV 集)、`ova`(整部为 OVA/OAD)。来源优先级:已绑定 AniDB 时取 AniDB anime type(最可靠,AniDB 把 TV/剧场版/各季拆成独立 aid)> bgm.tv 的 platform 字段 > 手动覆盖始终优先。决定详情页布局:`tv` 显示剧集网格,`movie`/`ova` 显示影片本体 + 版本列表(不渲染剧集网格)。
+作品形态包括 TV 动画（`tv`）、网络动画（`web`，含 ONA）、剧场版（`movie`）和 OVA / OAD（`ova`）。手动选择优先，自动分类读取已绑定的 AniDB 类型或 Bangumi 的 platform。TV、网络动画和已知有多集的 OVA 按本篇计算覆盖。独立影片保留本体和版本视图。
 _Note_: 与「剧集类型」区分——Kind 描述整部番剧;剧集类型描述番剧内单集的性质。
 
 **订阅 (Subscription)**:
@@ -28,8 +28,7 @@ _Avoid_: 制作组(与字幕组易混淆,统一用"制作公司")
 番剧的单集。订阅的更新以剧集为粒度推送和下载。一个剧集可能对应多个版本的文件(如 v2 修复版),库视图始终指向最新版本。
 
 **剧集类型 (Episode Type)**:
-番剧内单集的性质,对齐 AniDB 剧集类型:`REGULAR`(正片)、`SPECIAL`(特别篇/特典/番外;总集篇 recap 归此)、`CREDITS`(OP/ED,含无字幕 NCOP/NCED)、`TRAILER`(PV/CM/预告)、`OTHER`(其他映像特典;parody/MAD 也归此)。非正片不占用正片集号(各类型在番剧内自带序号,如 C1/C2、S1)。一个 `tv` 番剧可同时挂这五类。
-_Note_: `MOVIE`/`OVA` 是**作品级**(AniDB anime type),归番剧 [Kind],不再是剧集类型——一部剧场版是它自己的番剧(kind=movie)。
+章节按正片、特别篇、片头片尾、预告及其他特典分组。同一作品可以同时有本篇 1、SP1、OP1 和 ED1。REST 和 MCP 用 `type` 表示大类，`chapter_role` 保留具体身份。特别篇使用自身编号，续作偏移只用于正片。独立 OVA 的本篇与 TV 发布中附带的 OVA 分属不同编号空间。
 _Avoid_: 把 OP/ED/特典误识别成带集号的正片(如「剧场版 2023」≠ 第 2023 话);把剧场版当成 TV 番剧下的一集。
 
 **BD 发行 (BD Release)**:

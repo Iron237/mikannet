@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
+import { workKinds } from '../classification'
 import Icon from '../components/Icon.vue'
 
-const CACHE_KEY = 'mikannet_library_cache_v2'
+const CACHE_KEY = 'mikannet_library_cache_v3'
 const FILTER_KEY = 'mikannet_library_filters_v1'
 function readSession(key) {
   try { return JSON.parse(sessionStorage.getItem(key) || 'null') }
@@ -20,14 +21,15 @@ const bdMenuOpen = ref(false)  // BD 片源下拉(已购/未购作为子菜单)
 const bdLabel = computed(() => srcFilter.value === 'bd_owned' ? 'BD·已购'
   : srcFilter.value === 'bd_unowned' ? 'BD·未购' : 'BD')
 const keyword = ref(savedFilters?.keyword ?? '')
+const workKind = ref(savedFilters?.kind ?? '')
 const periodYear = ref(savedFilters?.year ?? '')
 const periodQuarter = ref(savedFilters?.quarter ?? '')
 
-watch([filter, srcFilter, keyword, periodYear, periodQuarter], () => {
+watch([filter, srcFilter, keyword, workKind, periodYear, periodQuarter], () => {
   try {
     sessionStorage.setItem(FILTER_KEY, JSON.stringify({
       status: filter.value, source: srcFilter.value, keyword: keyword.value,
-      year: periodYear.value, quarter: periodQuarter.value,
+      kind: workKind.value, year: periodYear.value, quarter: periodQuarter.value,
     }))
   } catch { /* 会话存储不可写时仍可使用当前筛选。 */ }
 })
@@ -81,14 +83,14 @@ const officialCount = b => b.eps_official ?? b.eps_downloaded
 const hasNew = b => b.eps_aired != null && b.eps_aired > officialCount(b)
 
 const groups = computed(() => {
-  let list = items.value
+  let list = workKind.value ? items.value.filter(b => b.kind === workKind.value) : items.value
   if (filter.value === 'updates') list = list.filter(hasNew)
   else if (filter.value !== 'all') list = list.filter(b => b.airing_status === filter.value)
   const sf = srcFilter.value
   if (sf === 'bd') list = list.filter(b => b.has_bd)
   else if (sf === 'bd_owned') list = list.filter(b => b.has_bd && b.bd_owned)
   else if (sf === 'bd_unowned') list = list.filter(b => b.has_bd && !b.bd_owned)
-  else if (sf === 'web') list = list.filter(b => b.kind === 'tv' ? b.web_active_eps > 0 : b.has_web)
+  else if (sf === 'web') list = list.filter(b => b.numbered ? b.web_active_eps > 0 : b.has_web)
   const kw = keyword.value.trim().toLowerCase()
   if (kw) list = list.filter(b =>
     b.title.toLowerCase().includes(kw) || (b.studio || '').toLowerCase().includes(kw))
@@ -316,7 +318,14 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <search class="period-nav" aria-label="按放送时间筛选">
+    <search class="period-nav" aria-label="按作品形态与放送时间筛选">
+      <div class="period-field">
+        <label for="library-kind">作品形态</label>
+        <select id="library-kind" v-model="workKind" class="input">
+          <option value="">全部形态</option>
+          <option v-for="(label, value) in workKinds" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </div>
       <div class="period-field">
         <label for="library-year">年份</label>
         <select id="library-year" v-model="periodYear" name="year" class="input"
@@ -432,7 +441,7 @@ onUnmounted(() => {
           <div class="poster">
             <img v-if="b.poster" :src="b.poster" loading="lazy" :alt="b.title" />
             <div v-else class="poster-fallback">{{ b.title.slice(0, 2) }}</div>
-            <span v-if="b.kind === 'tv' && b.airing_status === 'airing'" class="airing-badge">连载中</span>
+            <span v-if="b.numbered && b.airing_status === 'airing'" class="airing-badge">连载中</span>
             <span v-if="b.auto_best" class="auto-badge" title="已开启自动补全与升级"><Icon name="zap" :size="11" /></span>
             <!-- 源角标:购买属性与实际 BD 覆盖分开表达 -->
             <span v-if="b.bd_owned" class="src-badge owned" title="自购原盘(收藏,跳 PowerDVD)">原盘BD</span>
@@ -446,12 +455,12 @@ onUnmounted(() => {
             <span v-else-if="b.bd_status === 'release_only'" class="src-badge release"
                   title="已检测到 BD 原盘,但尚无生效的 BD 正片">仅BD原盘</span>
             <!-- TV 角标始终显示已下载进度;红点表示另有已播但未下载的集 -->
-            <div class="ep-badge" v-if="b.kind === 'tv' && b.eps_total" :class="{ 'has-new': hasNew(b) }"
+            <div class="ep-badge" v-if="b.numbered && b.eps_total" :class="{ 'has-new': hasNew(b) }"
                  :title="`正式版已入库 ${officialCount(b)}/${b.eps_total}${b.eps_aired != null ? '，已播 ' + b.eps_aired : ''}`">
               <span v-if="hasNew(b)" class="nd" /><template v-if="b.eps_preview">先行 {{ b.eps_preview }} · 正式 </template>{{ officialCount(b) }}/{{ b.eps_total }}
             </div>
             <div class="ep-badge kind" v-else-if="b.kind && b.kind !== 'tv'" :class="{ dim: !b.has_resource }">
-              {{ b.kind === 'movie' ? '剧场版' : 'OVA' }}{{ b.has_resource ? '' : '·未入库' }}
+              {{ workKinds[b.kind] }}{{ b.has_resource ? '' : '·未入库' }}
             </div>
             <div v-if="manageMode" class="sel-check" :class="{ on: isSel(b.id) }">
               <Icon v-if="isSel(b.id)" name="check" :size="14" />

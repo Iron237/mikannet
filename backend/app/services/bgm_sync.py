@@ -92,7 +92,7 @@ def _merge_episode(db: Session, src: Episode, target: Episode) -> None:
 
 
 def sync_bgmtv_episodes(db: Session, b: Bangumi) -> list[dict]:
-    """把 bgm.tv 本篇章节(sort=bangumi 编号)同步进 Episode 表。
+    """把 bgm.tv 各类章节按类型与 sort 同步进 Episode 表。
 
     upsert 键:bgmtv_ep_id 优先,退 (REGULAR, number==sort)。
     - 标题:name_cn 优先(空则 name),覆盖旧值(AniDB 的英文题让位给官方中文)
@@ -101,10 +101,15 @@ def sync_bgmtv_episodes(db: Session, b: Bangumi) -> list[dict]:
     返回未来集日期变动 [{number, old, new}](首次填充不算)。
     """
     from datetime import date
-    eps = bgmtv_client.episodes(b.bgmtv_subject_id, ep_type=0)
+    from collections import Counter
+    categories = (EpisodeType.REGULAR, EpisodeType.SPECIAL, EpisodeType.OPENING,
+                  EpisodeType.ENDING, EpisodeType.TRAILER, EpisodeType.MAD, EpisodeType.OTHER)
+    eps = [e for e in bgmtv_client.episodes(b.bgmtv_subject_id, ep_type=None)
+           if 0 <= e.type < len(categories)]
+    occurrences = Counter((e.type, e.sort) for e in eps)
     if not eps:
         return []
-    start = min(int(e.sort) for e in eps if e.sort >= 1) if any(e.sort >= 1 for e in eps) else 1
+    start = min((int(e.sort) for e in eps if e.type == 0 and e.sort >= 1 and float(e.sort).is_integer()), default=1)
     if start > 1:
         _shift_legacy_numbering(db, b, start)   # 旧 1-based 行先平移,upsert 才对得上
         if (b.ep_start or 1) == 1:
@@ -112,21 +117,24 @@ def sync_bgmtv_episodes(db: Session, b: Bangumi) -> list[dict]:
     changed: list[dict] = []
     today = date.today().isoformat()
     for be in eps:
+        et = categories[be.type]
         ep = db.execute(select(Episode).where(
-            Episode.bgmtv_ep_id == be.ep_id)).scalar_one_or_none()
+            Episode.bangumi_id == b.id, Episode.bgmtv_ep_id == be.ep_id)).scalar_one_or_none()
         if ep is None:
+            if occurrences[(be.type, be.sort)] > 1:
+                continue  # 同类同号的两个官方章节无法仅凭编号绑定到本地文件
             ep = db.execute(select(Episode).where(
-                Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
+                Episode.bangumi_id == b.id, Episode.type == et,
                 Episode.number == float(be.sort))).scalars().first()
         if ep is None:
-            ep = Episode(bangumi_id=b.id, type=EpisodeType.REGULAR, number=float(be.sort))
+            ep = Episode(bangumi_id=b.id, type=et, number=float(be.sort))
             db.add(ep)
         ep.bgmtv_ep_id = be.ep_id
         title = be.name_cn or be.name
         if title:
             ep.title = title
         if be.airdate and be.airdate != ep.air_date:
-            if ep.air_date and be.airdate >= today:   # 未来集的日期变动才算延期/提档
+            if et == EpisodeType.REGULAR and ep.air_date and be.airdate >= today:   # 未来集的日期变动才算延期/提档
                 changed.append({"number": ep.number, "old": ep.air_date, "new": be.airdate})
             ep.air_date = be.airdate
     db.flush()
@@ -168,11 +176,14 @@ def build_series(subject_id: int) -> list[dict]:
             depth[r.subject_id] = depth[sid] + 1
             queue.append(r.subject_id)
         sleep(0.2)
+    from app.services.metadata_service import _kind_from_platform
     out: list[dict] = []
     for sid in seen:
         try:
             s = bgmtv_client.get_subject(sid)
-            out.append({"subject_id": sid, "title": s.name_cn or s.name, "date": s.date})
+            kind = _kind_from_platform(s.platform)
+            out.append({"subject_id": sid, "title": s.name_cn or s.name, "date": s.date,
+                        "kind": kind.value if kind else None})
         except Exception as e:  # noqa: BLE001
             log.warning("系列链取条目失败 subject=%s: %s", sid, e)
         sleep(0.15)
@@ -214,7 +225,7 @@ def report_progress(bangumi_id: int, episode_ids: list[int]) -> None:
                     return
                 sid = b.bgmtv_subject_id
                 eps = db.execute(select(Episode).where(
-                    Episode.id.in_(episode_ids),
+                    Episode.id.in_(episode_ids), Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
                     Episode.bgmtv_ep_id.is_not(None))).scalars().all()
                 targets = [(e.bgmtv_ep_id, e.number) for e in eps]
             if not targets:

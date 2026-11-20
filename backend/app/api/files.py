@@ -313,7 +313,7 @@ def assign(file_id: int, payload: dict, db: Session = Depends(get_db)):
     try:
         ep_type = EpisodeType(_legacy.get(raw_type, raw_type.lower()))
     except ValueError:
-        ep_type = EpisodeType.REGULAR
+        raise HTTPException(400, "无法识别的章节类型") from None
     number = payload.get("episode_number")
     if number in ("", None):
         if ep_type == EpisodeType.REGULAR:

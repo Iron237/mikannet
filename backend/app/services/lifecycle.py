@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 def _complete_bd_files(db: Session, b: Bangumi) -> dict[int, set[Path]]:
     """整季正式正片有可用 BD 时返回剧集 ID → 实盘路径，用于判定旧种是否可整包清理。"""
-    if b.kind != Kind.TV or not b.eps_total or b.eps_total < 1:
+    if not b.numbered or not b.eps_total or b.eps_total < 1:
         return {}
     if settings.storage_mode in ("smb", "nfs") and not storage.is_mounted():
         return {}
@@ -156,7 +156,7 @@ def evaluate_airing(db: Session, b: Bangumi) -> bool:
     if before_official_air(b.air_date):
         return False   # 官方还没开播(先行放送期):就算先行集齐 12 集也绝不判完结
     from app.services.metadata_service import _infer_airing_status
-    by_date = _infer_airing_status(b.air_date, b.eps_total) == AiringStatus.FINISHED
+    by_date = b.kind != Kind.OVA and _infer_airing_status(b.air_date, b.eps_total) == AiringStatus.FINISHED
     # 只数正式流的集:先行(上季度网络先行放送)下满不代表官方播完
     from app.services.phase import aired_chapters
     start = b.ep_start or 1

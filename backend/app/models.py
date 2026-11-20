@@ -24,8 +24,9 @@ class AiringStatus(str, enum.Enum):
 
 
 class Kind(str, enum.Enum):
-    """番剧整体形态(作品级),决定详情页布局。来源:AniDB anime type > bgm.tv platform > 手动。"""
+    """番剧整体形态(作品级),决定详情页布局。来源优先级为手动、已绑定 AniDB、bgm.tv platform。"""
     TV = "tv"          # 连载剧集:详情页渲染剧集网格
+    WEB = "web"        # 网络首播动画（ONA）
     MOVIE = "movie"    # 整部即剧场版电影(无 TV 集):影片本体 + 版本列表
     OVA = "ova"        # 整部为 OVA/OAD
 
@@ -38,8 +39,21 @@ class EpisodeType(str, enum.Enum):
     REGULAR = "regular"   # 正片
     SPECIAL = "special"   # 特别篇/特典/番外(总集篇 recap 归此)
     CREDITS = "credits"   # OP/ED,含无字幕 NCOP/NCED
+    OPENING = "opening"
+    ENDING = "ending"
+    MAD = "mad"
+    BONUS_OVA = "bonus_ova"
+    BONUS_MOVIE = "bonus_movie"
     TRAILER = "trailer"   # PV/CM/预告
     OTHER = "other"       # 其他映像特典(parody/MAD 归此)
+
+    @property
+    def category(self) -> str:
+        if self in (EpisodeType.OPENING, EpisodeType.ENDING):
+            return "credits"
+        if self in (EpisodeType.BONUS_OVA, EpisodeType.BONUS_MOVIE):
+            return "special"
+        return "other" if self == EpisodeType.MAD else self.value
 
 
 class TorrentStatus(str, enum.Enum):
@@ -65,7 +79,14 @@ class Bangumi(Base):
     anidb_aid: Mapped[int | None] = mapped_column(Integer)   # AniDB anime id(剧集级元数据,ADR-0003)
     anidb_synced_at: Mapped[datetime | None] = mapped_column(DateTime)  # 上次 AniDB 剧集同步(≥24h 缓存)
 
-    kind: Mapped[Kind] = mapped_column(Enum(Kind), default=Kind.TV)   # 作品形态:tv/movie/ova
+    kind: Mapped[Kind] = mapped_column(Enum(Kind), default=Kind.TV)   # 作品形态，独立于片源
+    kind_manual: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    @property
+    def numbered(self) -> bool:
+        """TV、网络连载及已知多集的 OVA 使用分集覆盖。"""
+        return self.kind in (Kind.TV, Kind.WEB) or (self.kind == Kind.OVA and (self.eps_total or 0) > 1)
+
     # 智能下载:开启后定期扫所有字幕组,按偏好(BD>Web/分辨率/简中)补全缺集+升级现有源
     auto_best: Mapped[bool] = mapped_column(Boolean, default=False)
     # fill_upgrade=补缺并升级 Web→BD;fill_only=只补缺;review=只生成待确认建议。

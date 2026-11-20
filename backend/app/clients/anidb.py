@@ -103,11 +103,13 @@ def fetch_anime(aid: int) -> AnidbAnime:
     return AnidbAnime(aid=aid, anime_type=anime_type, episodes=eps)
 
 
-def kind_from_anime_type(anime_type: str) -> str:
-    """AniDB <type> → Kind 值(tv/movie/ova)。"""
+def kind_from_anime_type(anime_type: str) -> str | None:
+    """AniDB <type> → Kind 值(tv/web/movie/ova)。"""
     t = (anime_type or "").lower()
     if "movie" in t:
         return "movie"
     if "ova" in t or "oad" in t:
         return "ova"
-    return "tv"
+    if t in ("web", "ona", "web series"):
+        return "web"
+    return "tv" if t in ("tv", "tv series", "tv special") else None

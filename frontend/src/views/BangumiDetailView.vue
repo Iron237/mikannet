@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { requestNative } from '../native'
+import { chapterCategories, chapterRoles, workKinds } from '../classification'
 import Icon from '../components/Icon.vue'
 import FileTags from '../components/FileTags.vue'
 import BdReleases from '../components/BdReleases.vue'
@@ -48,8 +49,15 @@ const danmaku = ref(null)
 const browserOpen = ref(false)
 const browserPath = ref('')
 
-const KIND = { tv: ['tv', 'TV 连载'], movie: ['film', '剧场版'], ova: ['disc', 'OVA'] }
-const EP_TYPE = { special: '特别篇', credits: 'OP/ED', trailer: 'PV/预告', other: '映像特典' }
+const workIcons = { tv: 'tv', web: 'tv', movie: 'film', ova: 'disc' }
+const chapterFilter = ref('')
+const availableTypes = computed(() => [...new Set((b.value?.episodes || []).map(ep => ep.type))])
+const visibleEpisodes = computed(() => (b.value?.episodes || []).filter(
+  ep => !chapterFilter.value || ep.type === chapterFilter.value))
+watch([() => route.params.id, phase], () => { chapterFilter.value = '' })
+watch(availableTypes, types => {
+  if (!types.includes(chapterFilter.value)) chapterFilter.value = ''
+})
 // 正片导入向导
 const importReleases = ref(null)   // 非空 = 打开向导(传入的发行数组)
 async function onImported() {
@@ -57,7 +65,7 @@ async function onImported() {
   await load()
   resourceCard.value?.load()
 }
-const EP_TYPE_OPTS = [['regular', '正片'], ['special', '特别篇'], ['credits', 'OP/ED'], ['trailer', 'PV/预告'], ['other', '其他']]
+const EP_TYPE_OPTS = Object.entries(chapterRoles)
 const epStatus = {
   missing: ['未下载', ''], scheduled: ['待放送', 'blue'], pending: ['等待中', 'blue'], downloading: ['下载中', 'accent'],
   completed: ['待入库', 'blue'], archived: ['已入库', 'green'],
@@ -80,8 +88,8 @@ async function loadSeries() {
 
 function epTitle(ep) {
   if (ep.type === 'regular') return `第 ${ep.number ?? '?'} 话`
-  const label = EP_TYPE[ep.type] || ep.type
-  return ep.number != null ? `${label} ${Math.round(ep.number)}` : label
+  const label = chapterRoles[ep.chapter_role || ep.type] || ep.type
+  return ep.number != null ? `${label} ${ep.number}` : label
 }
 
 function fmtTime(iso) {
@@ -133,7 +141,7 @@ async function reorganize() {
 // ---- 文件管理 ----
 function startFileEdit(f, ep) {
   fileEdit.value = f.id
-  editForm.value = { type: ep?.type || 'regular', number: ep?.number ?? '' }
+  editForm.value = { type: ep?.chapter_role || ep?.type || 'regular', number: ep?.number ?? '' }
 }
 async function saveFileEdit(f) {
   fileBusy.value = f.id; opMsg.value = ''
@@ -247,8 +255,8 @@ async function saveEpStart() {
 }
 
 // 形态手动覆盖(始终优先):元数据把电影/OVA 误判成 TV 时,一键改正,详情页布局随之切换
-async function saveKind() {
-  await api.patch(`/api/bangumi/${b.value.id}`, { kind: b.value.kind })
+async function saveKind(kind) {
+  await api.patch(`/api/bangumi/${b.value.id}`, { kind })
   await load()
 }
 
@@ -319,7 +327,7 @@ onUnmounted(() => { mounted = false })
           <h1>{{ b.title }}</h1>
           <div class="muted" v-if="b.title_original">{{ b.title_original }}</div>
           <div class="row" style="margin-top: 10px; flex-wrap: wrap;">
-            <span class="tag accent kind"><Icon :name="KIND[b.kind]?.[0] || 'tv'" :size="13" /> {{ KIND[b.kind]?.[1] || b.kind }}</span>
+            <span class="tag accent kind"><Icon :name="workIcons[b.kind] || 'tv'" :size="13" /> {{ workKinds[b.kind] || b.kind }}</span>
             <span v-if="b.season" class="tag">{{ b.season }}</span>
             <span v-if="b.studio" class="tag">{{ b.studio }}</span>
             <span v-if="b.eps_total" class="tag">全 {{ b.eps_total }} 话</span>
@@ -342,11 +350,10 @@ onUnmounted(() => { mounted = false })
           <p class="summary muted" v-if="b.summary">{{ b.summary }}</p>
           <div class="row" style="margin-top: 12px; gap: 8px; align-items: center; flex-wrap: wrap;">
             <span class="muted" style="font-size: 12.5px;">形态</span>
-            <select class="input" style="width: 104px;" v-model="b.kind" @change="saveKind">
-              <option value="tv">TV 连载</option>
-              <option value="movie">剧场版</option>
-              <option value="ova">OVA</option>
+            <select class="input" aria-label="作品形态" :value="b.kind" @change="saveKind($event.target.value)">
+              <option v-for="(label, value) in workKinds" :key="value" :value="value">{{ label }}</option>
             </select>
+            <button v-if="b.kind_manual" class="btn sm" @click="saveKind('auto')" title="下次同步时采用元数据的形态">恢复自动分类</button>
             <span class="muted" style="font-size: 12.5px; margin-left: 6px;">Jellyfin 季号 Season</span>
             <input type="number" min="0" class="input" style="width: 64px;"
                    v-model.number="b.season_number" @change="saveSeason" />
@@ -376,12 +383,12 @@ onUnmounted(() => { mounted = false })
       <div v-if="series.length" class="series-bar">
         <span class="muted" style="font-size: 12.5px; flex-shrink: 0;">系列</span>
         <template v-for="s in series" :key="s.subject_id">
-          <span v-if="s.current" class="series-item on" :title="s.title">{{ s.label }}</span>
+          <span v-if="s.current" class="series-item on" :title="s.title">{{ s.label }}<small v-if="s.kind && s.kind !== 'tv'"> · {{ workKinds[s.kind] }}</small></span>
           <RouterLink v-else :to="s.local_id ? `/bangumi/${s.local_id}`
                         : `/search?searchstr=${encodeURIComponent(s.title)}`"
                       class="series-item" :class="{ ghost: !s.local_id }"
                       :title="s.title + (s.local_id ? '(已入库)' : '(未入库,点击去订阅)')">
-            {{ s.label }}
+            {{ s.label }}<small v-if="s.kind && s.kind !== 'tv'"> · {{ workKinds[s.kind] }}</small>
           </RouterLink>
         </template>
       </div>
@@ -432,7 +439,7 @@ onUnmounted(() => { mounted = false })
 
       <!-- 剧集 -->
       <div class="row" style="margin-top: 22px; align-items: center; flex-wrap: wrap; gap: 10px;">
-        <div class="page-title" style="margin: 0;">{{ b.kind === 'tv' ? '剧集' : '剧集 / 特典' }}</div>
+        <div class="page-title" style="margin: 0;">{{ b.numbered ? '剧集' : '剧集 / 特典' }}</div>
         <!-- 先行 / 正式 分段切换:仅当存在先行内容时出现 -->
         <div v-if="b.has_preview" class="seg">
           <button class="seg-btn" :class="{ on: phase === 'official' }" @click="switchPhase('official')">正式</button>
@@ -463,11 +470,16 @@ onUnmounted(() => { mounted = false })
       <p v-if="reorgMsg" class="muted" style="font-size: 12px; margin-bottom: 10px;">{{ reorgMsg }}</p>
       <DanmakuInventory ref="inventory" :key="b.id" :bangumi-id="b.id" @select="file => danmaku = { file }" />
       <p v-if="opMsg" class="op-msg">{{ opMsg }}</p>
+      <label v-if="availableTypes.length > 1" class="chapter-nav">章节类型
+        <select v-model="chapterFilter" class="input">
+          <option value="">全部章节</option>
+          <option v-for="type in availableTypes" :key="type" :value="type">{{ chapterCategories[type] }}</option>
+        </select>
+      </label>
       <div v-if="!b.episodes.length" class="muted">还没有剧集记录</div>
-      <div v-for="ep in b.episodes" :key="(ep.type) + '-' + (ep.id ?? ep.number)" class="card ep-row"
+      <div v-for="ep in visibleEpisodes" :key="(ep.type) + '-' + (ep.id ?? ep.number)" class="card ep-row"
            :class="{ missing: ep.status === 'missing' }">
-        <div class="row" style="cursor: pointer;" @click="toggleExpand(ep.id)">
-          <span v-if="ep.type !== 'regular'" class="tag accent" style="flex-shrink:0;">{{ EP_TYPE[ep.type] || ep.type }}</span>
+        <div class="row chapter-row" @click="toggleExpand(ep.id)">
           <strong class="ep-num">{{ epTitle(ep) }}</strong>
           <span v-if="ep.title" class="muted ep-title">{{ ep.title }}</span>
           <span v-if="ep.air_date" class="muted" style="font-size: 11.5px; flex-shrink: 0;"
@@ -521,9 +533,9 @@ onUnmounted(() => { mounted = false })
       <!-- 影片 / 其他文件 -->
       <template v-if="b.unmapped_files && b.unmapped_files.length">
         <div class="page-title" style="margin-top: 22px;">
-          {{ b.kind === 'tv' ? '其他文件' : '影片 / 版本' }}
+          {{ b.numbered ? '其他文件' : '影片 / 版本' }}
           <span class="muted" style="font-size: 12px; font-weight: 400;">
-            {{ b.kind === 'tv' ? '(已识别但未匹配到具体集 — 剧场版/合集/命名异常)' : '(影片本体与各版本)' }}
+            {{ b.numbered ? '(已识别但未匹配到具体集 — 剧场版/合集/命名异常)' : '(影片本体与各版本)' }}
           </span>
         </div>
         <div v-for="f in b.unmapped_files" :key="'u' + f.id" class="card file unmapped">
@@ -644,6 +656,8 @@ onUnmounted(() => { mounted = false })
   border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0,0,0,.5);
 }
 .hero-info h1 { font-size: 26px; }
+.chapter-nav { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+.chapter-nav select { width: auto; }
 .kind { display: inline-flex; align-items: center; gap: 4px; }
 .ext-link { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; cursor: pointer; }
 .ext-link:hover { border-color: var(--accent); color: var(--accent); }
@@ -657,6 +671,7 @@ onUnmounted(() => { mounted = false })
 .health.ok { background: var(--green); box-shadow: 0 0 6px var(--green); }
 .health.bad { background: var(--red); box-shadow: 0 0 6px var(--red); }
 .err { color: var(--red); font-size: 12px; margin-top: 8px; word-break: break-all; }
+.chapter-row { cursor: pointer; }
 .ep-row { margin-bottom: 8px; padding: 12px 16px; }
 .ep-row.missing { opacity: .55; border-style: dashed; }
 .ep-num { white-space: nowrap; }
@@ -678,7 +693,8 @@ onUnmounted(() => { mounted = false })
   .hero-info h1 { font-size: 20px; }
   .hero-info .row { justify-content: center; }
   .summary { font-size: 12.5px; -webkit-line-clamp: 3; }
-  .ep-title { display: none; }
+  .chapter-row { flex-wrap: wrap; }
+  .ep-title { order: 1; flex: 1 1 100%; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 }
 .files { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 12px; }
 .file.unmapped { padding: 12px 14px; margin-bottom: 8px; }
