@@ -203,7 +203,7 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
           <span class="label">BD</span><strong>{{ bdLabel }}</strong>
         </div>
         <div class="metric">
-          <span class="label">Web 生效</span><strong>{{ coverage.web?.length || 0 }}{{ coverage.total ? `/${coverage.total}` : '' }}</strong>
+          <span class="label">正式 Web 生效</span><strong>{{ coverage.web?.length || 0 }}{{ coverage.total ? `/${coverage.total}` : '' }}</strong>
         </div>
         <div class="metric" :class="{ warn: coverage.missing?.length }">
           <span class="label">缺失</span><strong>{{ coverage.missing?.length || 0 }}</strong>
@@ -215,7 +215,7 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
 
       <div v-if="coverage.episodes?.length" class="coverage">
         <div class="coverage-head">
-          <span>逐集覆盖</span>
+          <span>正式版逐集覆盖</span>
           <span class="legend"><i class="bd" />BD <i class="web" />Web <i class="missing" />缺失</span>
         </div>
         <div class="episode-map">
@@ -252,13 +252,20 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
             </button>
           </div>
         </div>
-        <p v-if="coverage.missing?.length" class="hint warn-text">缺 {{ fmtRange(coverage.missing) }}</p>
+        <p v-if="coverage.missing?.length" class="hint warn-text">正式版缺 {{ fmtRange(coverage.missing) }}</p>
+        <p v-if="coverage.preview_numbers?.length" class="hint">先行版已入库 {{ coverage.preview_numbers.length }} 集（{{ fmtRange(coverage.preview_numbers) }}），与正式版分别计数。</p>
         <p v-if="coverage.cleanup_blocked_torrents" class="hint">
           <Icon name="alert" :size="12" /> {{ coverage.cleanup_blocked_torrents }}
           个合集同时含备用 Web 与生效文件,为保证种子完整性暂不自动清理。
         </p>
       </div>
 
+      <details v-if="coverage.outside_range?.length" class="hint">
+        <summary>核对本季范围以外的正片集号（{{ coverage.outside_range.length }}）</summary>
+        <div v-for="ep in coverage.outside_range" :key="ep.number">
+          第 {{ ep.number }} 话 · {{ ep.versions.map(v => v.name).join('、') }}
+        </div>
+      </details>
       <div class="policy-grid">
         <label :class="{ disabled: busy }">
           <input type="checkbox" :checked="auto.enabled" :disabled="!!busy || policy.stop_automatic"
@@ -311,8 +318,12 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
           <span class="tag">{{ modeNames[row.mode] || row.mode }}</span>
           <span class="muted">{{ row.trigger === 'scheduled' ? '定时' : row.trigger === 'sync' ? '立即同步' : '手动' }}</span>
           <span v-if="row.result.error" class="error-text">失败:{{ row.result.error }}</span>
-          <span v-else-if="row.pending" class="muted">待确认 {{ row.pending }} 个</span>
-          <span v-else class="muted">候选 {{ row.result.candidates || 0 }} · 提交 {{ row.result.submitted || 0 }}</span>
+          <span v-else-if="row.pending" class="muted">{{ row.result.note || `待确认 ${row.pending} 个` }}</span>
+          <span v-else class="muted">候选 {{ row.result.candidates ?? '—' }} · 提交 {{ row.result.submitted ?? 0 }}
+            <template v-if="row.result.note"> · {{ row.result.note }}</template>
+            <template v-else-if="row.result.gaps?.length"> · 重叠合集已跳过，仍缺 {{ fmtRange(row.result.gaps) }}</template>
+            <template v-else-if="!row.result.submitted"> · 此次历史记录未保存原因</template>
+          </span>
           <div class="spacer" />
           <button v-if="row.pending" class="btn xs" :disabled="!!busy"
                   @click="approveReview(row.id)">

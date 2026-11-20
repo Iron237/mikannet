@@ -224,7 +224,7 @@ def test_auto_mode_validation_and_review_approval_is_auditable(db, monkeypatch):
     row = AutoScanLog(
         bangumi_id=b.id, mode="review", trigger="manual",
         result_json={"pending": 1, "submitted": 0,
-                     "proposals": [{"guid": "proposal-1"}]})
+                     "proposals": [{"guid": "proposal-1", "episodes": [1], "source": "Web", "title": "测试 01"}]})
     db.add(row)
     db.commit()
     monkeypatch.setattr(auto_best, "_submit_candidate", lambda *_args: True)
@@ -293,3 +293,105 @@ def test_downloaded_status_requires_the_physical_file(db, monkeypatch, tmp_path)
     coverage = bangumi_api._resource_coverage(db, b, verify_files=True)
     assert coverage["web"] == [1]
     assert coverage["missing"] == [2, 3]
+
+
+def test_separate_preview_coverage_enables_official_fill_and_history(db, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(settings, "download_root_local", tmp_path)
+    monkeypatch.setattr(settings, "storage_mode", "local")
+    monkeypatch.setattr(settings, "auto_dl_sub_lang", "简中")
+    monkeypatch.setattr(settings, "auto_dl_resolution", "1080p")
+    b = Bangumi(mikan_bangumi_id=3970, title="分剪版", eps_total=2, air_date="2020-07-09")
+    db.add(b)
+    db.flush()
+    sub = _sub(db, b)
+    t = _torrent(db, sub, "old-preview")
+    t.is_preview = True
+    for number in (1, 2):
+        ep = _ep(db, b, number)
+        ep.title, ep.air_date = f"正式标题 {number}", "2020-07-16"
+        name = f"preview-{number}.mkv"
+        (tmp_path / name).touch()
+        db.add(VideoFile(torrent_id=t.id, episode_id=ep.id, relative_path=name, source="Web"))
+    def release(guid, when):
+        return SimpleNamespace(title="[LoliHouse] Test [01-02 合集][WebRip 1080p HEVC-10bit][简繁内封字幕]",
+                               episode_url=guid, torrent_url="/download/test", published=when)
+    group = SimpleNamespace(subgroup_id="group", name="group",
+                            torrents=[release("early", "2020/06/13"), release("tv", "2020/08/01")])
+    monkeypatch.setattr(auto_best.mikan_client, "get_bangumi", lambda _: SimpleNamespace(subgroups=[group]))
+    db.flush()
+    card, = bangumi_api.library(db)
+    assert (card["eps_downloaded"], card["eps_preview"], card["eps_official"], card["airing_status"]) == (2, 2, 0, "finished")
+    calendar = bangumi_api.calendar(db)
+    assert not any(calendar["days"]) and not calendar["unknown"]
+    strategy = bangumi_api.resource_strategy(b.id, db)
+    assert strategy["coverage"]["missing"] == strategy["auto"]["missing"] == [1, 2]
+    assert strategy["coverage"]["preview_numbers"] == [1, 2]
+    assert all(not x["title"] and not x["air_date"] for x in bangumi_api.detail(b.id, "preview", db)["episodes"])
+    review = auto_best.scan_bangumi(db, b, submit=False)
+    assert review["phase_candidates"] == 1 and review["needed"] == [1, 2]
+    assert review["reason"] == "awaiting_review" and [p["guid"] for p in review["_proposals"]] == ["tv"]
+    # A different torrent can already be in flight for these official episodes.
+    other = _torrent(db, sub, "another-tv")
+    other.status = TorrentStatus.DOWNLOADING
+    for ep in db.query(Episode).filter_by(bangumi_id=b.id).all():
+        db.add(TorrentEpisode(torrent_id=other.id, episode_id=ep.id))
+    db.flush()
+    blocked = auto_best.scan_bangumi(db, b, submit=False)
+    assert blocked["reason"] == "in_flight" and blocked["queued_episodes"] == [1, 2]
+    log = AutoScanLog(bangumi_id=b.id, mode="review", trigger="manual", result_json={"proposals": review["_proposals"]})
+    db.add(log)
+    db.flush()
+    assert bangumi_api.approve_auto_review(b.id, log.id, db)["submitted"] == 0
+    assert log.result_json["reason"] == "no_longer_needed"
+    original = {"note": "已是最佳,无需下载", "candidates": 45, "submitted": 0}
+    assert bangumi_api._history_result(original)["reason"] == "legacy_combined"
+    assert "reason" not in original
+
+
+def test_outside_regular_range_is_reported_without_masking_real_gap(db, monkeypatch):
+    monkeypatch.setattr(bangumi_api, "_file_exists", lambda _: True)
+    b = Bangumi(title="续作", ep_start=13, eps_total=2)
+    db.add(b)
+    db.flush()
+    sub = _sub(db, b)
+    t = _torrent(db, sub, "web")
+    for number in (1, 11.5, 13):
+        db.add(VideoFile(torrent_id=t.id, episode_id=_ep(db, b, number).id,
+                         relative_path=f"{number}.mp4", source="Web"))
+    db.flush()
+    card, = bangumi_api.library(db)
+    assert card["eps_official"] == card["web_active_eps"] == 1
+    coverage = bangumi_api._resource_coverage(db, b, verify_files=True)
+    assert coverage["web"] == [13] and coverage["missing"] == [14]
+    assert [x["number"] for x in coverage["outside_range"]] == [1, 11.5]
+    issues = bangumi_api.resource_issues(False, db)
+    assert any(group["key"] == "episode_range" for group in issues["groups"])
+
+
+def test_auto_mapping_preserves_per_release_season_numbering():
+    b = Bangumi(title="分季", ep_start=29, eps_total=10, season_number=2)
+    c = {"title": "series S02E05", "episodes": [5]}
+    assert auto_best._map_candidate(c, b, None, False)
+    assert c["episodes"] == [33] and c["episode_number_map"] == {"5.0": 33}
+    assert not auto_best._map_candidate({"title": "series S03E05", "episodes": [5]}, b, None, False)
+    assert not auto_best._map_candidate({"title": "series", "episodes": [64]}, b, None, False)
+
+
+def test_large_overlapping_bd_batch_leaves_room_for_web_single(db, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(settings, "storage_mode", "local")
+    monkeypatch.setattr(settings, "auto_dl_prefer_bd", True)
+    monkeypatch.setattr(auto_best, "_current_ranks", lambda *args: {1: 0, 2: 0, 3: 0})
+    b = Bangumi(mikan_bangumi_id=7, title="补单集", eps_total=4)
+    db.add(b)
+    db.flush()
+    def candidate(guid, source, episodes):
+        return dict(guid=guid, source=source, episodes=episodes, subgroup_id=source,
+                    preview_label=False, title=guid, pub=20260101, quality=0, version=1, size=0)
+    releases = [candidate("BD-pack", "BD", [1, 2, 3, 4]), candidate("web-single", "Web", [4])]
+    group = SimpleNamespace(subgroup_id="test", name="test", torrents=releases)
+    monkeypatch.setattr(auto_best.mikan_client, "get_bangumi", lambda _: SimpleNamespace(subgroups=[group]))
+    monkeypatch.setattr(auto_best, "_candidate", lambda _, __, value: value.copy())
+    result = auto_best.scan_bangumi(db, b, submit=False)
+    assert [c["guid"] for c in result["_proposals"]] == ["web-single"] and not result["gaps"]

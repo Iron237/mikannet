@@ -92,7 +92,8 @@ def _migrate_columns() -> None:
                          ("last_poll_ok", "BOOLEAN DEFAULT 1"),
                          ("last_poll_error", "TEXT"),
                          ("last_poll_summary", "JSON"),
-                         ("follow_baseline_guids", "JSON")],
+                         ("follow_baseline_guids", "JSON"),
+                         ("release_filter", "JSON")],
         "bangumi": [("air_weekday", "INTEGER"),
                     ("air_date", "VARCHAR(32)"),
                     ("season_number", "INTEGER DEFAULT 1"),
@@ -144,7 +145,8 @@ def _migrate_columns() -> None:
                 "UPDATE bangumi SET auto_download_disabled = 1 WHERE bd_owned = 1")
         conn.commit()
         _migrate_episode_type(conn)
-        _backfill_preview(conn)
+        if ("torrent", "is_preview") in added:
+            _backfill_preview(conn)
 
 
 def _backfill_preview(conn) -> None:

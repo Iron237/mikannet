@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 from app.clients.downloader import downloader
 from app.config import settings
 from app.models import Episode, EpisodeType, Torrent, VideoFile
+from app.services.episode_numbers import canonical_episode_number
+from app.services.file_publish import rename_new
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +76,7 @@ def _epfmt(n: float | None) -> str:
 def _fs_move(old_rel_root: str, new_rel_root: str) -> None:
     """非托管文件(本地导入)在挂载内直接 move:download_root_local 相对路径 → 同左。
 
-    os.replace 同一挂载即服务器端改名(零复制);目标已存在则报错交上层跳过。
+    同一挂载使用无覆盖改名；目标已存在则交上层跳过。
     """
     base = Path(settings.download_root_local)
     src = base / old_rel_root
@@ -84,13 +86,16 @@ def _fs_move(old_rel_root: str, new_rel_root: str) -> None:
     if dst.exists():
         raise FileExistsError(str(dst))
     dst.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(src, dst)
+    rename_new(src, dst)
 
 
 def _rename_one(t: Torrent, old_rel_sp: str, new_rel_sp: str,
                 old_rel_root: str, new_rel_root: str) -> None:
     """把一个文件从旧位置整理到新位置。托管种子走下载器改名,非托管走文件系统 move。"""
     if t.info_hash and downloader.name == "qb":
+        dst = Path(settings.download_root_local) / new_rel_root
+        if dst.exists():
+            raise FileExistsError(str(dst))
         downloader.rename_file(t.info_hash, old_rel_sp, new_rel_sp)   # 相对种子根(save_path)
     elif not t.info_hash:
         _fs_move(old_rel_root, new_rel_root)                          # 相对 download_root
@@ -148,8 +153,15 @@ def organize_torrent(db: Session, t: Torrent) -> None:
         # Episode.number 存 bangumi 编号(续作从上季续数,如 13-25);Jellyfin 的 SxxExx
         # 按季内序 → 正片换算回 number - (ep_start-1)(第13话/ep_start=13 → S02E01)
         ep_n = ep.number
-        if ep.type == EpisodeType.REGULAR and (b.ep_start or 1) > 1 and ep_n is not None:
-            ep_n = ep_n - (b.ep_start - 1)
+        if ep.bangumi_id != b.id:
+            continue
+        if ep.type == EpisodeType.REGULAR:
+            ep_start = 1 if t.is_preview else b.ep_start or 1
+            if canonical_episode_number(ep_n, ep_start=ep_start,
+                                        eps_total=None if t.is_preview else b.eps_total) is None:
+                log.warning("整理 #%s 跳过区间外正片: 番剧 %s 第 %s 集", t.id, b.id, ep_n)
+                continue
+            ep_n -= ep_start - 1
         new_name = f"{show} S{season_n:02d}E{_epfmt(ep_n)}{ext}"
         # 先行(抢先版)单独归到「先行版」子目录(不进 Season,Jellyfin 不当正片集扫描);
         # 正式版照常落 Season SS。同集先行/正式各留一份,互不覆盖。

@@ -39,6 +39,7 @@ const form = ref({
   exclude_keywords: '',
   exclude_batch: true,
   backfill: true,
+  apply_release_filter: false,
 })
 
 async function search() {
@@ -100,8 +101,9 @@ async function submit() {
       mikan_bangumi_id: picked.value.mikan_bangumi_id,
       mikan_subgroup_id: group.value.subgroup_id,
       subgroup_name: group.value.name,
-      include_keywords: form.value.include_keywords.split(/[,,\s]+/).filter(Boolean),
-      exclude_keywords: form.value.exclude_keywords.split(/[,,\s]+/).filter(Boolean),
+      include_keywords: form.value.include_keywords.split(/[,，\s]+/).filter(Boolean),
+      exclude_keywords: form.value.exclude_keywords.split(/[,，\s]+/).filter(Boolean),
+      release_filter: form.value.apply_release_filter ? detail.value.release_filter : null,
       pinned_guids: form.value.backfill ? Object.keys(overrides.value).filter(g => overrides.value[g] === true) : [],
       blocked_guids: form.value.backfill ? Object.keys(overrides.value).filter(g => overrides.value[g] === false) : [],
       exclude_batch: form.value.exclude_batch,
@@ -250,11 +252,17 @@ onMounted(() => {
           </label>
         </div>
 
+        <label v-if="detail?.release_filter" class="row" style="margin-top: 12px">
+          <input v-model="form.apply_release_filter" type="checkbox" />
+          按当前偏好筛选此订阅 · {{ detail.release_filter.resolution }} ·
+          {{ detail.release_filter.subtitle_language === '不限' ? '字幕不限' : detail.release_filter.subtitle_language }}
+        </label>
+        <p v-if="detail?.release_filter" class="muted">保存时固定分辨率和字幕语言，可在订阅规则中修改。BD 偏好用于推荐排序。</p>
         <p v-if="!form.backfill" class="muted">首次检查会记下源里已有的条目，之后只下载新出现且符合规则的条目。</p>
         <RulePreview v-else :bangumi-id="picked.mikan_bangumi_id" :subgroup-id="group.subgroup_id"
                      :include="form.include_keywords" :exclude="form.exclude_keywords"
+                     :release-filter="form.apply_release_filter ? detail?.release_filter : null"
                      :exclude-batch="form.exclude_batch"
-                     :eps-total="detail?.eps_total || 0"
                      :overrides="overrides"
                      @update:overrides="overrides = $event"
                      @stats="previewStats = $event" />

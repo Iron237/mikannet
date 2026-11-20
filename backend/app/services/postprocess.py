@@ -21,6 +21,7 @@ from app.models import (Episode, EpisodeType, Kind, Torrent, TorrentEpisode,
                         TorrentStatus, VideoFile)
 from app.parsers.title_parser import parse
 from app.services import media_probe
+from app.services.episode_numbers import canonical_episode_number, season_episode_marker
 
 log = logging.getLogger(__name__)
 
@@ -38,22 +39,46 @@ def _match_episode(db: Session, t: Torrent, filename: str) -> int | None:
     """
     sub = t.subscription
     # 影片/OVA:不归正片集,文件留作「影片本体」(避免剧场版被当成第 1 话)
-    if sub and sub.bangumi and sub.bangumi.kind != Kind.TV:
+    if sub is None or sub.bangumi is None or sub.bangumi.kind != Kind.TV:
         return None
-    linked = db.execute(select(TorrentEpisode.episode_id).where(
-        TorrentEpisode.torrent_id == t.id)).scalars().all()
+    bangumi = sub.bangumi
+    ep_start = 1 if t.is_preview else bangumi.ep_start
+    eps_total = None if t.is_preview else bangumi.eps_total
+    linked = db.scalars(select(Episode).join(TorrentEpisode).where(
+        TorrentEpisode.torrent_id == t.id, Episode.bangumi_id == bangumi.id)).all()
     if len(linked) == 1 and not t.is_batch:
-        return linked[0]
+        episode = linked[0]
+        if episode.type != EpisodeType.REGULAR or (
+            episode.number is not None and canonical_episode_number(
+                episode.number, ep_start=ep_start, eps_total=eps_total) is not None
+        ):
+            return episode.id
 
     parsed = parse(filename)
     ep_type = (EpisodeType(parsed.ep_type)
                if parsed.ep_type in EpisodeType._value2member_map_ else EpisodeType.REGULAR)
 
     if ep_type == EpisodeType.REGULAR:
-        if len(parsed.episodes) != 1:
+        marker = season_episode_marker(filename)
+        if marker is not None:
+            season, raw = marker
+        elif len(parsed.episodes) == 1:
+            raw = parsed.episodes[0]
+        else:
             return None
-        number = parsed.episodes[0] - (sub.episode_offset or 0)
-        if number <= 0:
+        number_map = (t.parsed_json or {}).get("episode_number_map")
+        if marker is not None and season != (bangumi.season_number or 1):
+            return None
+        if isinstance(number_map, dict):
+            mapped = number_map.get(str(float(raw)))
+            if type(mapped) not in (float, int):
+                return None
+            number = canonical_episode_number(mapped, ep_start=ep_start, eps_total=eps_total)
+        else:
+            offset = sub.episode_offset or None
+            number = canonical_episode_number(raw, ep_start=ep_start, eps_total=eps_total,
+                                              offset=offset, season_relative=marker is not None)
+        if number is None:
             return None
     else:
         # 非正片:用自身小序号(SP1/OVA03)或留空;不减集数偏移
@@ -66,7 +91,7 @@ def _match_episode(db: Session, t: Torrent, filename: str) -> int | None:
         ep = Episode(bangumi_id=sub.bangumi_id, number=number, type=ep_type)
         db.add(ep)
         db.flush()
-    if ep.id not in linked:
+    if not any(row.id == ep.id for row in linked):
         db.add(TorrentEpisode(torrent_id=t.id, episode_id=ep.id))
         db.flush()
     return ep.id
@@ -203,7 +228,7 @@ def process_torrent(db: Session, torrent_id: int) -> None:
 
     for ep_id in touched_eps:
         _apply_version_switch(db, ep_id)
-    if touched_eps:
+    if touched_eps and not t.is_preview:
         try:
             # bgm.tv 收视进度回写(可选,后台线程):追番下载入库 → 标「在看」+集「看过」。
             # 只挂 RSS/智能下载的后处理;本地导入旧库不回写(下载≠看过)。
@@ -247,7 +272,8 @@ def process_torrent(db: Session, torrent_id: int) -> None:
             if len(active) == 1:
                 file = active[0]
                 try:
-                    result = fetch_available(settings.download_root_local / file.relative_path, file.original_name)
+                    result = fetch_available(settings.download_root_local / file.relative_path, file.original_name,
+                                             is_preview=t.is_preview)
                     log.info("单集自动弹幕 #%s: %s", file.id, result["status"])
                 except Exception:
                     log.exception("单集自动弹幕失败 #%s", file.id)

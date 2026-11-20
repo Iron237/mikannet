@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
@@ -15,7 +15,8 @@ from app.clients.downloader import downloader
 from app.clients.mikan import RssItem, mikan_client
 from app.models import (Episode, EpisodeType, Subscription, Torrent, TorrentEpisode,
                         TorrentStatus)
-from app.parsers.title_parser import ParsedTitle, parse
+from app.parsers.title_parser import ParsedTitle, detect_subtitle_tags, parse
+from app.services.subgroup_recommendation import matches_release_filter
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ SUBMIT_RETRIES = 3
 # ---- 过滤 ---------------------------------------------------------------------
 
 def passes_filters(title: str, parsed: ParsedTitle, include: list[str], exclude: list[str],
-                   exclude_batch: bool) -> tuple[bool, str]:
+                   exclude_batch: bool, release_filter: dict[str, str] | None = None) -> tuple[bool, str]:
     """返回 (是否通过, 不通过原因)。include=AND,exclude=任一命中即排除。"""
     for kw in (include or []):
         if kw.lower() not in title.lower():
@@ -35,12 +36,14 @@ def passes_filters(title: str, parsed: ParsedTitle, include: list[str], exclude:
             return False, f"命中排除关键词: {kw}"
     if parsed.is_batch and exclude_batch:
         return False, "合集(订阅设置排除)"
+    if release_filter and not matches_release_filter(parsed.resolution, detect_subtitle_tags(title), release_filter):
+        return False, f"需要 {release_filter['resolution']} · {release_filter['subtitle_language']}"
     return True, ""
 
 
 def _passes_filters(sub: Subscription, title: str, parsed: ParsedTitle) -> tuple[bool, str]:
     return passes_filters(title, parsed, sub.include_keywords, sub.exclude_keywords,
-                          sub.exclude_batch)
+                          sub.exclude_batch, sub.release_filter)
 
 
 # ---- 去重 / v2 ----------------------------------------------------------------
@@ -82,23 +85,11 @@ def _dedup_verdict(db: Session, sub: Subscription, parsed: ParsedTitle,
 
 # ---- 剧集行 -------------------------------------------------------------------
 
-# 发布日兜底判先行:比官方开播日早这么多天以上,才算先行(避开时区/开播当天的误差)
-_PREVIEW_DATE_MARGIN_DAYS = 2
-
-
 def _is_preview(sub: Subscription, parsed: ParsedTitle,
                 published_at: datetime | None) -> bool:
-    """判定该条目是否「先行」:标题带先行标记,或发布明显早于官方开播日(bgm.tv air_date)。"""
-    if parsed.is_preview:
-        return True
-    air = getattr(sub.bangumi, "air_date", None)
-    if not published_at or not air:
-        return False
-    try:
-        air_d = date.fromisoformat(air[:10].replace("/", "-"))
-    except ValueError:
-        return False
-    return (air_d - published_at.date()).days > _PREVIEW_DATE_MARGIN_DAYS
+    from app.services.phase import is_preview_release
+    return is_preview_release(parsed.is_preview, sub.bangumi.air_date,
+                              published_at.date() if published_at else None)
 
 
 def _effective_episodes(sub: Subscription, numbers: list[float]) -> list[float]:

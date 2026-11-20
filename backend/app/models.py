@@ -128,6 +128,7 @@ class Subscription(Base):
     subgroup_name: Mapped[str | None] = mapped_column(String(255))
 
     include_keywords: Mapped[list] = mapped_column(JSON, default=list)   # AND 语义
+    release_filter: Mapped[dict | None] = mapped_column(JSON)
     exclude_keywords: Mapped[list] = mapped_column(JSON, default=list)   # 任一命中即排除
     # 手动勾选偏差(向导/编辑里对单个源的强制包含/排除,优先级高于关键词规则)
     pinned_guids: Mapped[list] = mapped_column(JSON, default=list)

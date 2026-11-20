@@ -64,13 +64,15 @@ def source_error(exc):
     return {"status": "unavailable", "message": "服务不可达或返回的数据格式异常"}
 
 
-def dandan_catalog(path, name, title, numbers, fingerprint):
+def dandan_catalog(path, name, title, numbers, fingerprint, is_preview=False):
     if not dandanplay.configured():
         raise platforms.SourceError("unconfigured", "弹弹play应用凭据未配置")
     choices = []
     if fingerprint:
-        choices = dandanplay.match(path, name)["choices"]
-    if not choices:
+        match = dandanplay.match(path, name)
+        if not is_preview or match["exact"]:
+            choices = match["choices"]
+    if not choices and (numbers or not is_preview):
         for number in numbers or [""]:
             choices.extend(dandanplay.search(title, number))
     unique = {c["episode_id"]: c for c in choices}
@@ -83,7 +85,8 @@ def dandan_catalog(path, name, title, numbers, fingerprint):
     return rows
 
 
-def search(video, original_name, title, numbers, season, reference, fingerprint, *, local_numbers=None):
+def search(video, original_name, title, numbers, season, reference, fingerprint, *, local_numbers=None,
+           is_preview=False):
     stat = video.stat()
     direct = {}
     if reference:
@@ -103,13 +106,16 @@ def search(video, original_name, title, numbers, season, reference, fingerprint,
             raise HTTPException(422, "请填写 B 站 ep 分集页或动画疯 sn 分集页")
     with ThreadPoolExecutor(max_workers=4) as pool:
         duration = pool.submit(video_duration, video, stat.st_size, stat.st_mtime_ns)
-        jobs = {}
-        if not direct:
-            jobs["dandan_local"] = pool.submit(dandan_catalog, video, original_name, title, numbers, fingerprint)
+        jobs, statuses, choices = {}, {}, []
+        if not direct and (fingerprint or numbers or not is_preview):
+            jobs["dandan_local"] = pool.submit(dandan_catalog, video, original_name, title, numbers, fingerprint, is_preview)
+        elif not direct:
+            statuses.update(dandan_local={"status": "manual"}, dandan_combined={"status": "manual"})
         for source, fn in (("bilibili", platforms.bili_catalog), ("bahamut", platforms.baha_catalog)):
-            if not direct or source in direct:
+            if source in direct or (not direct and (numbers or not is_preview)):
                 jobs[source] = pool.submit(fn, title, numbers, direct.get(source))
-        statuses, choices = {}, []
+            elif not direct:
+                statuses[source] = {"status": "manual"}
         for source, job in jobs.items():
             try:
                 rows = list({row["id"]: row for row in job.result()}.values())
@@ -130,9 +136,11 @@ def search(video, original_name, title, numbers, season, reference, fingerprint,
     if existing:
         choices.append(platforms.candidate("local", 0, video.name, sidecar.name, seconds=seconds))
     local_numbers = numbers if local_numbers is None else local_numbers
-    target_numbers = {n.lstrip("0") for n in local_numbers}
+    target_numbers = {n.lstrip("0") for n in local_numbers} if not is_preview else set()
     for row in choices:
         warnings = []
+        if is_preview and row["source"] != "local":
+            warnings.append("preview_phase")
         if row["season"] is not None and season is not None and row["season"] != season:
             warnings.append("season_mismatch")
         if row["number"] and target_numbers and row["number"].lstrip("0") not in target_numbers:
@@ -141,7 +149,8 @@ def search(video, original_name, title, numbers, season, reference, fingerprint,
         if delta is not None and abs(delta) > 15:
             warnings.append("duration_mismatch")
         row.update(warnings=warnings, duration_delta=round(delta, 3) if delta is not None else None)
-    return {"target": {"season": season, "episode_numbers": local_numbers, "duration": seconds},
+    return {"target": {"season": season, "episode_numbers": local_numbers, "duration": seconds,
+                       "phase": "preview" if is_preview else "regular"},
             "sources": statuses, "choices": choices, "existing": existing}
 
 

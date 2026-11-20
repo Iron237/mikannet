@@ -28,7 +28,7 @@ def publish(xml: Path, data: bytes) -> None:
         raise HTTPException(409, "媒体目录写入失败，可选择下载到浏览器") from exc
 
 
-def fetch_available(video: Path, original_name: str | None) -> dict:
+def fetch_available(video: Path, original_name: str | None, *, is_preview: bool = False) -> dict:
     if not settings.danmaku_auto_download:
         return {"status": "disabled"}
     video = video.resolve()
@@ -39,6 +39,8 @@ def fetch_available(video: Path, original_name: str | None) -> dict:
         raise HTTPException(409, "同名 XML 路径不是普通文件")
     if xml.is_file():
         return {"status": "existing"}
+    if is_preview:
+        return {"status": "needs_selection", "phase": "preview"}
     if not dandanplay.configured():
         return {"status": "unconfigured"}
     lock = _locks[hash(video) % len(_locks)]

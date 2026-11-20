@@ -2,6 +2,7 @@
 from datetime import datetime
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -45,6 +46,73 @@ def mock_submit(monkeypatch):
 def item(guid, title):
     return RssItem(guid=guid, title=title, torrent_url=f"http://x/{guid}.torrent",
                    size=100, published_at=datetime(2026, 1, 1))
+
+
+def test_release_filter_matches_preview_and_persists_for_poll(db, sub, monkeypatch):
+    from app.api import search, subscriptions
+    from app.schemas import SubscriptionCreate
+
+    entries = [
+        item("wanted", "[组] 测试 - 01 [1920x1080][CHS&CHT]"),
+        item("wrong-res", "[组] 测试 - 02 [720p][CHS]"),
+        item("wrong-lang", "[组] 测试 - 03 [1080p][CHT]"),
+    ]
+    monkeypatch.setattr(rss_engine.mikan_client, "fetch_rss", lambda *_: entries)
+    wanted = {"resolution": "1080p", "subtitle_language": "简中"}
+    preview = search.preview(999, "2", **wanted, db=db)
+    assert [r["guid"] for r in preview if r["pass"]] == ["wanted"]
+    assert all(r["pass"] for r in search.preview(999, "2", db=db))
+    out = subscriptions.create_subscription(
+        SubscriptionCreate(mikan_bangumi_id=999, mikan_subgroup_id="2", release_filter=wanted),
+        BackgroundTasks(),
+        db,
+    )
+    assert out.release_filter.model_dump() == wanted
+    db.expunge_all()
+    saved = db.get(Subscription, out.id)
+    assert rss_engine.safe_poll(db, saved, items=entries)["submitted"] == 1
+    assert {t.guid for t in db.query(Torrent) if t.status == TorrentStatus.SKIPPED} == {"wrong-res", "wrong-lang"}
+    updated = subscriptions.update_subscription(out.id, {"release_filter": None}, BackgroundTasks(), db)
+    assert updated.release_filter is None
+    assert rss_engine.safe_poll(db, saved, items=entries)["submitted"] == 2
+
+
+def test_rule_preview_coverage_uses_canonical_range_and_release_phase(db, sub, monkeypatch):
+    from app.api.search import preview
+
+    sub.bangumi.ep_start = 13
+    sub.bangumi.eps_total = 12
+    sub.bangumi.air_date = "2026-02-01"
+    official = item("official", "[组] 测试 - 13-24 [1080p][CHS]")
+    official.published_at = datetime(2026, 4, 1)
+    inferred_preview = item("early", "[组] 测试 - 13 [1080p][CHS]")
+    titled_preview = item("marked", "[组] 测试 - 先行版 14 [1080p][CHS]")
+    titled_preview.published_at = None
+    special = item("special", "[组] 测试 - SP01 [1080p][CHS]")
+    special.published_at = official.published_at
+    reset = item("season-local", "[组] 测试 - 01 [1080p][CHS]")
+    reset.published_at = official.published_at
+    monkeypatch.setattr(rss_engine.mikan_client, "fetch_rss", lambda *_: [
+        official, inferred_preview, titled_preview, special, reset])
+
+    rows = {r["guid"]: r for r in preview(999, "1", db=db)}
+    assert rows["official"]["episode_coverage"] == {
+        "expected_start": 13, "expected_count": 12, "canonical_numbers": list(range(13, 25)),
+    }
+    assert rows["early"]["phase"] == rows["marked"]["phase"] == "preview"
+    for guid in ("early", "marked", "special", "season-local"):
+        assert rows[guid]["episode_coverage"]["canonical_numbers"] is None
+    assert rows["season-local"]["episodes_full"] == [1]
+
+    sub.episode_offset = -12
+    rows = {r["guid"]: r for r in preview(999, "1", db=db)}
+    assert rows["season-local"]["episode_coverage"]["canonical_numbers"] == [13]
+    rows = {r["guid"]: r for r in preview(999, "1", episode_offset=0, db=db)}
+    assert rows["season-local"]["episode_coverage"]["canonical_numbers"] is None
+    rows = {r["guid"]: r for r in preview(1000, "1", db=db)}
+    assert rows["official"]["episode_coverage"] == {
+        "expected_start": None, "expected_count": None, "canonical_numbers": None,
+    }
 
 
 def test_follow_only_remembers_entries_across_sessions(db, sub):

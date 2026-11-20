@@ -158,13 +158,22 @@ def evaluate_airing(db: Session, b: Bangumi) -> bool:
     from app.services.metadata_service import _infer_airing_status
     by_date = _infer_airing_status(b.air_date, b.eps_total) == AiringStatus.FINISHED
     # 只数正式流的集:先行(上季度网络先行放送)下满不代表官方播完
-    done = db.execute(
-        select(Episode.id).join(VideoFile, VideoFile.episode_id == Episode.id)
-        .join(Torrent, VideoFile.torrent_id == Torrent.id)
-        .where(Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
-               VideoFile.is_active.is_(True), Torrent.is_preview.is_(False))
-        .distinct()).scalars().all()
-    by_eps = len(done) >= b.eps_total
+    from app.services.phase import aired_chapters
+    start = b.ep_start or 1
+    dated, aired = aired_chapters(db.execute(select(Episode.number, Episode.air_date).where(
+        Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR, Episode.air_date.is_not(None))),
+        start, b.eps_total)
+    if len(dated) == b.eps_total:
+        by_date = dated == aired
+        if not by_date:
+            return False
+    rows = db.execute(select(Episode.number, VideoFile.relative_path)
+                      .join(VideoFile, VideoFile.episode_id == Episode.id)
+                      .join(Torrent, VideoFile.torrent_id == Torrent.id)
+                      .where(Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
+                             Episode.number.between(start, start + b.eps_total - 1),
+                             VideoFile.is_active.is_(True), Torrent.is_preview.is_(False)))
+    by_eps = len({n for n, path in rows if float(n).is_integer() and media_file_exists(path)}) == b.eps_total
     if not (by_date or by_eps):
         return False
     b.airing_status = AiringStatus.FINISHED

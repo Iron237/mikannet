@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../api'
 import RulePreview from './RulePreview.vue'
 import Icon from './Icon.vue'
@@ -15,7 +15,13 @@ const form = ref({
   exclude_batch: props.sub.exclude_batch,
   backfill: props.sub.backfill,
   episode_offset: props.sub.episode_offset || 0,
+  resolution: props.sub.release_filter?.resolution || '',
+  subtitle_language: props.sub.release_filter?.subtitle_language || '不限',
 })
+const releaseFilter = computed(() => form.value.resolution.trim() ? {
+  resolution: form.value.resolution.trim(),
+  subtitle_language: form.value.subtitle_language,
+} : null)
 const overrides = ref(Object.fromEntries([
   ...(props.sub.pinned_guids || []).map(g => [g, true]),
   ...(props.sub.blocked_guids || []).map(g => [g, false]),
@@ -28,8 +34,9 @@ async function save() {
   error.value = ''
   try {
     await api.patch(`/api/subscriptions/${props.sub.id}`, {
-      include_keywords: form.value.include_keywords.split(/[,,\s]+/).filter(Boolean),
-      exclude_keywords: form.value.exclude_keywords.split(/[,,\s]+/).filter(Boolean),
+      include_keywords: form.value.include_keywords.split(/[,，\s]+/).filter(Boolean),
+      exclude_keywords: form.value.exclude_keywords.split(/[,，\s]+/).filter(Boolean),
+      release_filter: releaseFilter.value,
       pinned_guids: Object.keys(overrides.value).filter(g => overrides.value[g] === true),
       blocked_guids: Object.keys(overrides.value).filter(g => overrides.value[g] === false),
       exclude_batch: form.value.exclude_batch,
@@ -77,16 +84,27 @@ async function save() {
           </select>
         </label>
         <label>集数偏移(跨季连续编号时自动检测,可改)
-          <input v-model="form.episode_offset" class="input" type="number" min="0"
+          <input v-model="form.episode_offset" class="input" type="number" step="1"
                  placeholder="如二季 25-48 → 24" />
+        </label>
+        <label>目标分辨率（留空关闭画质与字幕筛选）
+          <input v-model="form.resolution" class="input" maxlength="32" placeholder="如 1080p" />
+        </label>
+        <label>字幕语言
+          <select v-model="form.subtitle_language" class="input" :disabled="!releaseFilter">
+            <option value="不限">不限</option>
+            <option value="简中">含简体中文</option>
+            <option value="繁中">含繁体中文</option>
+          </select>
         </label>
       </div>
 
       <RulePreview :bangumi-id="sub.mikan_bangumi_id" :subgroup-id="sub.mikan_subgroup_id"
                    :include="form.include_keywords" :exclude="form.exclude_keywords"
                    :exclude-batch="form.exclude_batch"
+                   :release-filter="releaseFilter"
                    :overrides="overrides"
-                   :eps-total="sub.bangumi_eps_total || 0"
+                   :episode-offset="Number(form.episode_offset) || 0"
                    @update:overrides="overrides = $event" />
 
       <div class="row" style="justify-content: flex-end; margin-top: 14px;">

@@ -17,8 +17,8 @@ TOOLS = {
     "system_version": operation("GET", "system/version", "读取运行版本与依赖版本。"),
     "system_health": operation("GET", "system/health", "检查应用和下载器连接。"),
     "search_anime": operation("GET", "search", "按番名搜索蜜柑，获取 mikan_bangumi_id。"),
-    "recommend_subgroups": operation("GET", "search/bangumi/{mikan_bangumi_id}", "比较追更与补番推荐、画质、语言和覆盖集数。可分页读取 subgroups。"),
-    "preview_subscription": operation("GET", "search/preview", "订阅前按字幕组和关键词预览 RSS 过滤结果。"),
+    "recommend_subgroups": operation("GET", "search/bangumi/{mikan_bangumi_id}", "比较追更与补番推荐、画质、语言和覆盖集数。release_filter 是推荐所用的分辨率与字幕语言，可用于预览和创建订阅。可分页读取 subgroups。"),
+    "preview_subscription": operation("GET", "search/preview", "预览 RSS 规则及正片集号覆盖依据。可传 episode_offset 预览调整后的集号，同时传 resolution 和 subtitle_language 应用推荐偏好。"),
     "list_subscriptions": operation("GET", "subscriptions", "列出订阅、本地 ID、启停状态和最近检查结果。"),
     "create_subscription": operation("POST", "subscriptions", "创建订阅并触发首次轮询。只追新集请传 backfill=false。"),
     "update_subscription": operation("PATCH", "subscriptions/{sub_id}", "修改订阅规则、路径或 enabled，并触发后台重新检查。"),
@@ -29,15 +29,16 @@ TOOLS = {
     "pause_download": operation("POST", "tasks/{task_id}/pause", "暂停一个已提交的下载。"),
     "resume_download": operation("POST", "tasks/{task_id}/resume", "恢复下载或重新提交先前失败的任务。"),
     "retry_postprocess": operation("POST", "tasks/{task_id}/postprocess", "重新入队媒体探测和整理。"),
-    "list_library": operation("GET", "bangumi", "列出已入库番剧及本地 bangumi_id。verify_files=false 只读数据库快照。"),
+    "list_library": operation("GET", "bangumi", "列出已入库番剧及本地 bangumi_id。按 year、quarter 或 unknown_date 筛选；用 library_periods 查可用时间。verify_files=false 只读数据库快照。"),
+    "library_periods": operation("GET", "bangumi/periods", "列出库内首播年份、季度与番剧数，包括时间不明的记录。"),
     "get_anime": operation("GET", "bangumi/{bangumi_id}", "查询本地番剧详情。在 episodes 中查 file_id（files[].id）。"),
     "library_calendar": operation("GET", "bangumi/calendar/week", "查看已入库番剧的一周放送情况。"),
     "discover_calendar": operation("GET", "discover/calendar", "查看当季番剧放送日历。"),
-    "library_issues": operation("GET", "bangumi/resource-issues", "查找缺集和资源异常。"),
-    "resource_strategy": operation("GET", "bangumi/{bangumi_id}/resource-strategy", "查看缺集、现有资源及补全策略。"),
+    "library_issues": operation("GET", "bangumi/resource-issues", "检查缺集、区间外正片、订阅和文件异常。"),
+    "resource_strategy": operation("GET", "bangumi/{bangumi_id}/resource-strategy", "查看正式缺集、先行版集号、范围异常、在途与补全策略。"),
     "scan_anime": operation("POST", "bangumi/{bangumi_id}/auto-scan", "启动单部扫描。review 只生成候选，其余模式可能下载资源。"),
     "scan_status": operation("GET", "bangumi/auto-scan/status", "查看智能扫描进度。"),
-    "scan_history": operation("GET", "bangumi/{bangumi_id}/auto-history", "查看扫描记录和候选。"),
+    "scan_history": operation("GET", "bangumi/{bangumi_id}/auto-history", "查看扫描阶段、可选种子、提交数及 reason/note 决策依据。"),
     "approve_scan": operation("POST", "bangumi/{bangumi_id}/auto-history/{log_id}/approve", "批准一次扫描的候选并提交下载。"),
     "scan_library": operation("POST", "import/library-scan", "扫描媒体目录并登记文件，返回后查询 library_scan_status。"),
     "library_scan_status": operation("GET", "import/library-scan/status", "查看目录扫描进度与结果。"),
@@ -48,8 +49,8 @@ TOOLS = {
     "match_danmaku": operation("GET", "files/{file_id}/danmaku/matches", "获取单个视频的精确匹配或候选、凭据状态及已有 XML。"),
     "search_danmaku": operation("GET", "files/{file_id}/danmaku/search", "按番名和集数搜索弹幕库。"),
     "save_danmaku": operation("POST", "files/{file_id}/danmaku", "将所选 episode_id、shift 的弹幕 XML 保存到视频旁。"),
-    "auto_danmaku": operation("POST", "files/{file_id}/danmaku/auto", "自动保存唯一精确匹配的弹幕，返回 saved/existing/unconfigured 等状态。"),
-    "search_danmaku_sources": operation("GET", "files/{file_id}/danmaku/sources", "并行查询单集各平台版本和可用性。可输入 B 站或巴哈原始分集页 reference。"),
+    "auto_danmaku": operation("POST", "files/{file_id}/danmaku/auto", "自动保存正式版唯一精确匹配的弹幕。先行版返回 needs_selection，请按实际剪辑人工核对。"),
+    "search_danmaku_sources": operation("GET", "files/{file_id}/danmaku/sources", "按单集查询各平台版本及本地 phase。reference 只查对应原始节目页，可跨次保留候选。先行版需核对实际剪辑，不能按本地集号推断正片分集。"),
     "preview_danmaku_selection": operation("POST", "files/{file_id}/danmaku/preview-selection", "只读预览所选来源，返回实际条数、偏移后时间和失败状态。"),
     "save_danmaku_selection": operation("POST", "files/{file_id}/danmaku/save-selection", "保存已核对的单源或合并 XML。shift 以秒为单位；综合版与独立网络源互斥。"),
     "danmaku_inventory": operation("GET", "files/danmaku/inventory/{bangumi_id}", "只读检查单部番剧或合集的现用视频与同名 XML。按 next_after_id 翻页。"),
@@ -72,6 +73,15 @@ TOOLS = {
 TEXT = {"type": "string"}
 TEXTS = {"type": "array", "items": TEXT}
 BOOL = {"type": "boolean"}
+RELEASE_FILTER = {
+    "type": "object",
+    "properties": {
+        "resolution": {"type": "string", "minLength": 1, "maxLength": 32},
+        "subtitle_language": {"enum": ["简中", "繁中", "不限"]},
+    },
+    "required": ["resolution", "subtitle_language"],
+    "additionalProperties": False,
+}
 PREFERENCES = {
     "danmaku_auto_download": BOOL, "auto_dl_prefer_bd": BOOL,
     "auto_dl_resolution": {"enum": ["720p", "1080p", "2160p"]},
@@ -100,7 +110,8 @@ BODIES = {
     "update_subscription": body({
         "include_keywords": TEXTS, "exclude_keywords": TEXTS, "pinned_guids": TEXTS,
         "blocked_guids": TEXTS, "exclude_batch": BOOL, "backfill": BOOL, "enabled": BOOL,
-        "episode_offset": {"type": "integer"}, "save_path": TEXT, "subgroup_name": TEXT}),
+        "episode_offset": {"type": "integer"}, "save_path": TEXT, "subgroup_name": TEXT,
+        "release_filter": {"anyOf": [RELEASE_FILTER, {"type": "null"}]}}),
     "replace_subscription_source": body({
         "mikan_subgroup_id": {"type": "string", "minLength": 1}, "subgroup_name": TEXT}, ["mikan_subgroup_id"]),
     "scan_anime": body({"mode": {"enum": ["review", "fill_only", "fill_upgrade"]}}, ["mode"]),

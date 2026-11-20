@@ -90,11 +90,13 @@ function fmtTime(iso) {
   catch { return iso }
 }
 
+let loadSequence = 0
 async function load() {
+  const request = ++loadSequence
   const id = String(route.params.id)
   const q = phase.value ? `?phase=${phase.value}` : ''
   const result = await api.get(`/api/bangumi/${id}${q}`)
-  if (String(route.params.id) !== id) return
+  if (String(route.params.id) !== id || request !== loadSequence) return
   b.value = result
   phase.value = b.value.phase          // 首次由后端定默认阶段,之后保持用户选择
 }
@@ -104,6 +106,8 @@ function switchPhase(p) { if (p !== phase.value) { phase.value = p; load() } }
 
 const markingPhase = ref(false)
 async function markPhaseAll(target) {
+  const label = target === 'preview' ? '先行' : '正式'
+  if (!window.confirm(`将《${b.value.title}》现有全部种子归为${label}版，并重新选择同集的播放版本？`)) return
   markingPhase.value = true
   opMsg.value = ''
   try {
@@ -438,6 +442,8 @@ onUnmounted(() => { mounted = false })
         <span v-if="phase === 'preview' && b.air_date" class="muted" style="font-size: 12px;">
           <Icon name="clock" :size="12" /> 官方开播 {{ b.air_date }}
         </span>
+        <details class="phase-tools">
+          <summary>阶段管理</summary>
         <button v-if="b.has_preview" class="btn sm" title="把先行种子归入「先行版/」目录(后台整理,仅下载器托管的种子)"
                 @click="reorganize"><Icon name="folder-in" :size="13" /> 整理先行版</button>
         <!-- 整番归阶段兜底:自动判定失手(上季度先行放送等)时手动一键改 -->
@@ -449,9 +455,10 @@ onUnmounted(() => { mounted = false })
           <Icon name="refresh" :size="13" />
           {{ markingPhase ? '处理中…' : (phase === 'preview' ? '全部标为正式' : '全部标为先行') }}
         </button>
+        </details>
       </div>
       <p v-if="phase === 'preview'" class="muted" style="font-size: 12px; margin: 6px 0 12px;">
-        先行版(抢先/先行配信):单独归档在「先行版」目录,与正式版互不覆盖。
+        先行版单独计数。剪辑、时长和集号可能与正式版不同。
       </p>
       <p v-if="reorgMsg" class="muted" style="font-size: 12px; margin-bottom: 10px;">{{ reorgMsg }}</p>
       <DanmakuInventory ref="inventory" :key="b.id" :bangumi-id="b.id" @select="file => danmaku = { file }" />

@@ -101,16 +101,21 @@ def test_stdio_management_and_read_only(upstream):
         async with agent(upstream) as session:
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == set(TOOLS)
-            creation = {"body": {"mikan_bangumi_id": 99, "mikan_subgroup_id": "10", "backfill": False}}
+            release_filter = {"resolution": "1080p", "subtitle_language": "简中"}
+            creation = {"body": {"mikan_bangumi_id": 99, "mikan_subgroup_id": "10", "backfill": False,
+                                 "release_filter": release_filter}}
             created = await session.call_tool("create_subscription", creation)
             assert not created.isError
             sub_id = created.structuredContent["data"]["id"]
+            assert created.structuredContent["data"]["release_filter"] == release_filter
             duplicate = await session.call_tool("create_subscription", creation)
             assert duplicate.isError and "409" in duplicate.content[0].text
             result = await session.call_tool("poll_subscription", {"sub_id": sub_id})
             assert result.structuredContent["data"]["seen"] == 0
-            result = await session.call_tool("update_subscription", {"sub_id": sub_id, "body": {"enabled": False}})
+            result = await session.call_tool("update_subscription", {
+                "sub_id": sub_id, "body": {"enabled": False, "release_filter": None}})
             assert result.structuredContent["data"]["enabled"] is False
+            assert result.structuredContent["data"]["release_filter"] is None
             listing = await session.call_tool("list_subscriptions", {"page_size": 1})
             assert listing.structuredContent["pages"]["items"]["total"] == 1
             invalid = await session.call_tool("set_preferences", {"body": {"qb_password": "invalid"}})
@@ -123,6 +128,51 @@ def test_stdio_management_and_read_only(upstream):
             result = await session.call_tool("get_preferences", {})
             assert "danmaku_auto_download" in result.structuredContent["data"]
             assert "qb_password" not in result.structuredContent["data"]
+            result = await session.call_tool("preview_subscription", {
+                "bangumi_id": 99, "subgroup_id": "10", "episode_offset": -12, **release_filter})
+            assert not result.isError
+            assert (await session.call_tool("preview_subscription", {
+                "bangumi_id": 99, "subgroup_id": "10", "resolution": "1080p"})).isError
+
+    asyncio.run(run())
+
+
+def test_library_period_navigation(upstream, database):
+    with database.begin() as db:
+        db.add_all([
+            Bangumi(title="Spring Date", air_date="2026-04-18", year=2025),
+            Bangumi(title="Autumn Tag", season_str="2026秋"),
+            Bangumi(title="Year Only", year=2026, air_date="2026-14-01"),
+            Bangumi(title="Spring Month", air_date="2025-05"),
+        ])
+
+    async def run():
+        async with agent(upstream, "--read-only") as session:
+            periods = await session.call_tool("library_periods", {})
+            assert periods.structuredContent["data"] == {
+                "years": [
+                    {"year": 2026, "count": 3, "unknown_quarter_count": 1,
+                     "quarters": [{"quarter": 4, "count": 1}, {"quarter": 2, "count": 1}]},
+                    {"year": 2025, "count": 1, "unknown_quarter_count": 0,
+                     "quarters": [{"quarter": 2, "count": 1}]},
+                ],
+                "unknown_year_count": 1,
+            }
+
+            async def titles(**filters):
+                result = await session.call_tool("list_library", {"verify_files": False, **filters})
+                assert not result.isError
+                return {item["title"] for item in result.structuredContent["data"]["items"]}
+
+            assert await titles(year=2026) == {"Spring Date", "Autumn Tag", "Year Only"}
+            assert await titles(year=2026, quarter=2) == {"Spring Date"}
+            assert await titles(quarter=2) == {"Spring Date", "Spring Month"}
+            assert await titles(year=2025, quarter=1) == set()
+            assert await titles(unknown_date=True) == {"Fixture"}
+            assert await titles(year=2026, unknown_date=True) == {"Year Only"}
+            assert (await session.call_tool("list_library", {"quarter": 5})).isError
+            conflict = await session.call_tool("list_library", {"quarter": 2, "unknown_date": True})
+            assert conflict.isError and "422" in conflict.content[0].text
 
     asyncio.run(run())
 
@@ -135,6 +185,7 @@ def test_multisource_workflow(upstream, sample_video):
             inventory = await session.call_tool("danmaku_inventory", {"bangumi_id": 1})
             assert inventory.structuredContent["data"]["items"][0]["status"] == "missing"
             result = await session.call_tool("search_danmaku_sources", search)
+            assert result.structuredContent["data"]["target"]["phase"] == "regular"
             assert result.structuredContent["data"]["sources"]["dandan_local"]["status"] == "unconfigured"
             assert result.structuredContent["data"]["choices"][0]["id"] == 779775
             preview = await session.call_tool("preview_danmaku_selection", pick)

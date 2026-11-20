@@ -1,12 +1,13 @@
 """订阅 CRUD(P1:直接传 Mikan ID;P2 升级为搜索向导)。"""
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.database import db_session, get_db
 from app.models import Bangumi, Subscription, Torrent, TorrentEpisode, VideoFile
-from app.schemas import SubscriptionCreate, SubscriptionOut
+from app.schemas import SubscriptionCreate, SubscriptionOut, SubscriptionReleaseFilter
 from app.services.download_paths import subscription_save_path
 
 router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
@@ -46,6 +47,7 @@ def create_subscription(payload: SubscriptionCreate, background: BackgroundTasks
         subgroup_name=payload.subgroup_name,
         include_keywords=payload.include_keywords,
         exclude_keywords=payload.exclude_keywords,
+        release_filter=payload.release_filter.model_dump() if payload.release_filter else None,
         pinned_guids=payload.pinned_guids,
         blocked_guids=payload.blocked_guids,
         # 默认按连载状态推导:连载中排除合集,完结老番允许合集(场景 C 决议)
@@ -87,7 +89,12 @@ def update_subscription(sub_id: int, payload: dict, background: BackgroundTasks,
         raise HTTPException(404)
     allowed = {"include_keywords", "exclude_keywords", "pinned_guids", "blocked_guids",
                "exclude_batch", "backfill", "save_path", "enabled", "subgroup_name",
-               "episode_offset"}
+               "episode_offset", "release_filter"}
+    if payload.get("release_filter") is not None:
+        try:
+            payload["release_filter"] = SubscriptionReleaseFilter.model_validate(payload["release_filter"]).model_dump()
+        except ValidationError as exc:
+            raise HTTPException(422, "请同时填写有效的分辨率和字幕语言") from exc
     for k, v in payload.items():
         if k in allowed:
             if k == "backfill" and v != sub.backfill:
@@ -227,6 +234,7 @@ def _to_out(sub: Subscription, title: str) -> SubscriptionOut:
         mikan_bangumi_id=sub.bangumi.mikan_bangumi_id, bangumi_title=title,
         mikan_subgroup_id=sub.mikan_subgroup_id, subgroup_name=sub.subgroup_name,
         include_keywords=sub.include_keywords or [], exclude_keywords=sub.exclude_keywords or [],
+        release_filter=sub.release_filter,
         pinned_guids=sub.pinned_guids or [], blocked_guids=sub.blocked_guids or [],
         bangumi_eps_total=sub.bangumi.eps_total,
         episode_offset=sub.episode_offset or 0,

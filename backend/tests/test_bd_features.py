@@ -146,6 +146,7 @@ def test_finalize_noop_when_not_all_bd(db, monkeypatch):
 
 def test_evaluate_airing_flips_on_eps_downloaded(db, monkeypatch):
     monkeypatch.setattr(lifecycle, "_notify", lambda *a, **k: None)
+    monkeypatch.setattr("app.services.lifecycle.media_file_exists", lambda path: True)
     b = Bangumi(mikan_bangumi_id=2, title="新番", eps_total=2,
                 airing_status=AiringStatus.AIRING, auto_best=False)
     db.add(b)

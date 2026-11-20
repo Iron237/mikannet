@@ -10,9 +10,11 @@ const props = defineProps({
   include: { type: String, default: '' },
   exclude: { type: String, default: '' },
   excludeBatch: { type: [Boolean, null], default: null },
+  releaseFilter: { type: Object, default: null },
+  episodeOffset: { type: Number, default: null },
+  editable: { type: Boolean, default: true },
   // 手动勾选偏差:{ guid: true(强制下) / false(强制排除) },与规则结果一致时自动清除
   overrides: { type: Object, default: () => ({}) },
-  epsTotal: { type: Number, default: 0 },          // 已知总集数时显示完整度
 })
 const emit = defineEmits(['stats', 'update:overrides'])
 
@@ -50,19 +52,21 @@ function emitAll() {
   emit('stats', { pass: items.value.filter(isChecked).length, total: items.value.length })
 }
 
-// 完整度:勾选条目覆盖的集数集合
-// 用 episodes_full(不截断);episodes 是截断展示版(前2集+"…"),用它算合集会误报缺集
 const coverage = computed(() => {
-  const eps = new Set()
-  for (const it of items.value.filter(isChecked))
-    for (const e of it.episodes_full || it.episodes || [])
-      if (typeof e === 'number') eps.add(e)
+  const selected = items.value.filter(it => isChecked(it) && it.phase !== 'preview' && it.chips?.ep_type === 'regular')
+  const numbered = selected.map(it => ({
+    numbers: (it.episodes_full || []).filter(n => Number.isInteger(n) && n > 0),
+    coverage: it.episode_coverage,
+  })).filter(it => it.numbers.length)
+  const canonical = numbered.length > 0 && numbered.every(it => it.coverage?.canonical_numbers?.length)
+  const eps = new Set(numbered.flatMap(it => canonical ? it.coverage.canonical_numbers : it.numbers))
   const covered = [...eps].sort((a, b) => a - b)
-  let missing = []
-  if (props.epsTotal > 0) {
-    for (let i = 1; i <= props.epsTotal; i++) if (!eps.has(i)) missing.push(i)
+  const missing = []
+  if (canonical) {
+    const { expected_start: start, expected_count: count } = numbered[0].coverage
+    for (let n = start; n < start + count; n++) if (!eps.has(n)) missing.push(n)
   }
-  return { covered, missing }
+  return { covered, missing, canonical }
 })
 
 function fmtRange(nums) {
@@ -81,9 +85,15 @@ async function load(signal) {
   try {
     const p = new URLSearchParams({
       bangumi_id: props.bangumiId, subgroup_id: props.subgroupId,
-      include: props.include, exclude: props.exclude,
+      include: props.include.replace(/[,，]/g, ' '),
+      exclude: props.exclude.replace(/[,，]/g, ' '),
       exclude_batch: props.excludeBatch === null ? false : props.excludeBatch,
     })
+    if (props.releaseFilter) {
+      p.set('resolution', props.releaseFilter.resolution)
+      p.set('subtitle_language', props.releaseFilter.subtitle_language)
+    }
+    if (props.episodeOffset !== null) p.set('episode_offset', props.episodeOffset)
     const result = await api.get(`/api/search/preview?${p}`, signal)
     if (signal.aborted) return
     items.value = result
@@ -108,7 +118,7 @@ async function checkHealth() {
 
 const retryKey = ref(0)
 watch(() => [props.bangumiId, props.subgroupId, props.include, props.exclude, props.excludeBatch,
-  retryKey.value], (_, previous, onCleanup) => {
+  props.releaseFilter?.resolution, props.releaseFilter?.subtitle_language, props.episodeOffset, retryKey.value], (_, previous, onCleanup) => {
   const controller = new AbortController()
   items.value = []
   loadError.value = ''
@@ -122,14 +132,16 @@ watch(() => [props.bangumiId, props.subgroupId, props.include, props.exclude, pr
 <template>
   <div>
     <div class="row" style="margin: 14px 0 8px; flex-wrap: wrap;">
-      <strong style="font-size: 13px;">勾选要下载的源</strong>
+      <strong style="font-size: 13px;">{{ editable ? '勾选要下载的源' : '按规则预览新来源' }}</strong>
       <span class="muted" style="font-size: 12px;">
         {{ loading ? '计算中…' : `已选 ${items.filter(isChecked).length} / ${items.length} 条` }}
       </span>
       <div class="spacer" />
-      <button class="btn sm" @click="bulk('all')">全选</button>
-      <button class="btn sm" @click="bulk('none')">清空</button>
-      <button class="btn sm" @click="bulk('rule')">按规则</button>
+      <template v-if="editable">
+        <button class="btn sm" @click="bulk('all')">全选</button>
+        <button class="btn sm" @click="bulk('none')">清空</button>
+        <button class="btn sm" @click="bulk('rule')">按规则</button>
+      </template>
       <button class="btn sm" :disabled="healthLoading" @click="checkHealth">
         <Icon name="zap" :size="13" /> {{ healthLoading ? '探测中…' : '检测活跃度' }}
       </button>
@@ -139,12 +151,13 @@ watch(() => [props.bangumiId, props.subgroupId, props.include, props.exclude, pr
       <Icon name="alert" :size="14" /> 源预览失败:{{ loadError }}。请重试后再保存。
       <button class="btn sm" @click="retryKey++">重试</button>
     </p>
-    <div v-if="epsTotal > 0 && !loading" class="coverage muted">
-      完整度:覆盖 <b style="color: var(--green)">{{ fmtRange(coverage.covered) }}</b>
-      <template v-if="coverage.missing.length">
-        ,缺 <b style="color: var(--red)">{{ fmtRange(coverage.missing) }}</b>(共缺 {{ coverage.missing.length }} 集)
+    <div v-if="coverage.covered.length && !loading" class="coverage muted">
+      {{ coverage.canonical ? '所选源覆盖正式集号' : '所选正片源的原标题集号' }}
+      <b style="color: var(--green)">{{ fmtRange(coverage.covered) }}</b>
+      <template v-if="coverage.canonical && coverage.missing.length">
+        · 未覆盖 <b style="color: var(--red)">{{ fmtRange(coverage.missing) }}</b>（{{ coverage.missing.length }} 集）
       </template>
-      <template v-else-if="coverage.covered.length">,全 {{ epsTotal }} 集齐 ✓</template>
+      <template v-else-if="coverage.canonical"> · 所选源覆盖全 {{ coverage.covered.length }} 集</template>
     </div>
 
     <p v-if="!loading && items.length && !items.some(isChecked)" class="warn">
@@ -153,9 +166,10 @@ watch(() => [props.bangumiId, props.subgroupId, props.include, props.exclude, pr
     <div class="preview-list">
       <label v-for="p in items" :key="p.guid" class="preview-item"
              :class="{ off: !isChecked(p) }" :title="p.title">
-        <input type="checkbox" :checked="isChecked(p)" @change="toggle(p)" />
+        <input type="checkbox" :disabled="!editable" :checked="isChecked(p)" @change="toggle(p)" />
         <Chips v-if="p.chips" :chips="p.chips" />
         <span v-else class="p-title">{{ p.title }}</span>
+        <span v-if="p.phase === 'preview'" class="tag">先行版</span>
         <span v-if="overrides[p.guid] !== undefined" class="tag blue">手动</span>
         <span v-if="health[p.torrent_url]" class="tag"
               :class="(health[p.torrent_url].seeders ?? 0) > 0 ? 'green' : 'red'">

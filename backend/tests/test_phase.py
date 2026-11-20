@@ -62,9 +62,10 @@ def test_preview_full_set_does_not_finish(db):
     assert b.airing_status == AiringStatus.AIRING
 
 
-def test_official_full_set_finishes(db):
+def test_official_full_set_finishes(db, monkeypatch):
     """对照:已开播 + 正式流下满全集 → 正常判完结。"""
     from app.services.lifecycle import evaluate_airing
+    monkeypatch.setattr("app.services.lifecycle.media_file_exists", lambda path: True)
     b = _bangumi_with_files(db, air_date=_d(-30), is_preview=False)
     assert evaluate_airing(db, b) is True
     assert b.airing_status == AiringStatus.FINISHED

@@ -6,7 +6,9 @@ from sqlalchemy.orm import sessionmaker
 from app.config import settings
 from app.database import Base
 from app.models import Bangumi, Episode, EpisodeType, Subscription, Torrent, TorrentStatus, VideoFile
-from app.services import organize
+from app.parsers.title_parser import parse
+from app.services import library_scan, organize, postprocess
+from app.services.episode_numbers import canonical_episode_number
 
 
 @pytest.fixture()
@@ -56,6 +58,78 @@ def test_local_import_fs_move(db, tmp_path):
     assert vf.original_name == "[组] Test - 05 [1080p].mkv"
     assert (tmp_path / vf.relative_path).read_bytes() == b"data"
     assert not (tmp_path / rel).exists()
+
+
+def test_out_of_range_existing_file_keeps_its_path(db, tmp_path):
+    t, vf, rel = _scaffold(db)
+    t.subscription.bangumi.ep_start = 29
+    t.subscription.bangumi.eps_total = 10
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_bytes(b"retained")
+
+    organize.organize_torrent(db, t)
+
+    assert vf.relative_path == rel
+    assert (tmp_path / rel).read_bytes() == b"retained"
+    assert vf.original_name is None
+
+
+def test_library_scan_requires_numbering_evidence(db):
+    t, _, _ = _scaffold(db)
+    b = t.subscription.bangumi
+    b.ep_start, b.eps_total, b.season_number = 29, 10, 2
+    for filename in ("Show - 05.mkv", "Show S01E05.mkv", "Show S02E-18.mkv", "Show S02E00.mkv"):
+        assert library_scan._map_episode(db, b, t, parse(filename), filename) is None
+    filename = "Show S02E05.mkv"
+    ep_id = library_scan._map_episode(db, b, t, parse(filename), filename)
+    assert db.get(Episode, ep_id).number == 33
+
+
+def test_batch_postprocess_uses_frozen_per_release_number_map(db):
+    t, _, _ = _scaffold(db)
+    b = t.subscription.bangumi
+    b.ep_start, b.eps_total, b.season_number = 29, 10, 2
+    t.subscription.episode_offset = 30
+    t.parsed_json = {"episode_number_map": {"5.0": 33}}
+
+    ep_id = postprocess._match_episode(db, t, "Show - 05 [1080p].mkv")
+
+    assert db.get(Episode, ep_id).number == 33
+    assert postprocess._match_episode(db, t, "Show - 39 [1080p].mkv") is None
+
+
+def test_library_scan_uses_offset_only_from_matching_release_group(db):
+    t, _, _ = _scaffold(db)
+    b = t.subscription.bangumi
+    b.ep_start, b.eps_total = 29, 10
+    db.add(Subscription(bangumi_id=b.id, mikan_subgroup_id="example",
+                        subgroup_name="Example", episode_offset=-28, save_path="/downloads/测试番"))
+    db.flush()
+    for source, expected in (("Other", None), ("Example", 33)):
+        filename = f"[{source}] Show - 05 [1080p].mkv"
+        ep_id = library_scan._map_episode(db, b, t, parse(filename), filename)
+        assert (db.get(Episode, ep_id).number if ep_id is not None else None) == expected
+
+
+def test_managed_organize_keeps_unregistered_target(db, tmp_path, monkeypatch):
+    t, vf, rel = _scaffold(db, info_hash="a" * 40)
+    monkeypatch.setattr(type(organize.downloader), "name", property(lambda self: "qb"))
+    monkeypatch.setattr(organize.downloader, "rename_file",
+                        lambda *args: pytest.fail("existing target must stay"))
+    target = tmp_path / "测试番/Season 01/测试番 S01E05.mkv"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"existing")
+
+    organize.organize_torrent(db, t)
+
+    assert vf.relative_path == rel
+    assert target.read_bytes() == b"existing"
+
+
+def test_explicit_season_ordinals_take_precedence_in_overlapping_ranges():
+    assert canonical_episode_number(7, ep_start=7, eps_total=12) == 7
+    assert canonical_episode_number(7, ep_start=7, eps_total=12, season_relative=True) == 13
+    assert canonical_episode_number(13, ep_start=7, eps_total=12, offset=5) == 8
 
 
 def test_local_import_preview_to_preview_dir(db, tmp_path):

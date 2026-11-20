@@ -105,7 +105,7 @@ def save_danmaku(file_id: int, selection: DanmakuSelection, browser: bool = Fals
 @router.post("/{file_id}/danmaku/auto")
 def auto_danmaku(file_id: int, db: Session = Depends(get_db)):
     vf, video = _video_file(file_id, db)
-    return danmaku.fetch_available(video, vf.original_name)
+    return danmaku.fetch_available(video, vf.original_name, is_preview=vf.torrent.is_preview)
 
 
 @router.get("/{file_id}/danmaku/sources")
@@ -122,9 +122,11 @@ def danmaku_sources(file_id: int, anime: str = Query("", max_length=160),
         for number in (absolute - (show.ep_start or 1) + 1, absolute, absolute + (sub.episode_offset or 0)):
             if number > 0 and str(number) not in numbers:
                 numbers.append(str(number))
-    result = episode_danmaku.search(video, vf.original_name, anime.strip() or show.title, [episode] if episode else numbers,
-                                    show.season_number, reference.strip(), not anime and not episode,
-                                    local_numbers=numbers)
+    is_preview = vf.torrent.is_preview
+    search_numbers = [episode] if episode else ([] if is_preview else numbers)
+    result = episode_danmaku.search(video, vf.original_name, anime.strip() or show.title, search_numbers,
+                                    show.season_number, reference.strip(), not anime.strip() and not episode,
+                                    local_numbers=numbers, is_preview=is_preview)
     result["existing_url"] = _existing_xml(video) if result["existing"] else None
     return result
 

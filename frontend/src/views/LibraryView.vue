@@ -1,23 +1,36 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
 import Icon from '../components/Icon.vue'
 
-const CACHE_KEY = 'mikannet_library_cache_v1'
-function readCache() {
-  try { return JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null') }
+const CACHE_KEY = 'mikannet_library_cache_v2'
+const FILTER_KEY = 'mikannet_library_filters_v1'
+function readSession(key) {
+  try { return JSON.parse(sessionStorage.getItem(key) || 'null') }
   catch { return null }
 }
-const cached = readCache()
+const cached = readSession(CACHE_KEY)
+const savedFilters = readSession(FILTER_KEY)
 const items = ref(Array.isArray(cached?.items) ? cached.items : [])
 const verifiedCache = Array.isArray(cached?.items) && cached.verifiedAt > 0
   && cached.items.every(item => item.files_verified === true)
-const filter = ref('all')      // all | airing | finished
-const srcFilter = ref('all')   // all | bd | bd_owned | bd_unowned | web
+const filter = ref(savedFilters?.status ?? 'all')      // all | airing | finished
+const srcFilter = ref(savedFilters?.source ?? 'all')   // all | bd | bd_owned | bd_unowned | web
 const bdMenuOpen = ref(false)  // BD 片源下拉(已购/未购作为子菜单)
 const bdLabel = computed(() => srcFilter.value === 'bd_owned' ? 'BD·已购'
   : srcFilter.value === 'bd_unowned' ? 'BD·未购' : 'BD')
-const keyword = ref('')
+const keyword = ref(savedFilters?.keyword ?? '')
+const periodYear = ref(savedFilters?.year ?? '')
+const periodQuarter = ref(savedFilters?.quarter ?? '')
+
+watch([filter, srcFilter, keyword, periodYear, periodQuarter], () => {
+  try {
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify({
+      status: filter.value, source: srcFilter.value, keyword: keyword.value,
+      year: periodYear.value, quarter: periodQuarter.value,
+    }))
+  } catch { /* 会话存储不可写时仍可使用当前筛选。 */ }
+})
 const loading = ref(!items.value.length)
 const loadError = ref('')
 const scan = ref(null)       // 番剧库扫描状态
@@ -37,38 +50,77 @@ let verifyIdle = null
 let mounted = true
 let loadSequence = 0
 
-const SEASON_ORDER = { '秋': 4, '夏': 3, '春': 2, '冬': 1 }
+const QUARTER_NAMES = ['', '冬', '春', '夏', '秋']
+const years = computed(() => {
+  const values = new Set(items.value.map(b => b.period_year).filter(year => year != null))
+  if (typeof periodYear.value === 'number') values.add(periodYear.value)
+  return [...values].sort((a, b) => b - a)
+})
+const hasUnknownYear = computed(() =>
+  periodYear.value === 'unknown' || items.value.some(b => b.period_year == null))
+const quarterOptions = computed(() => {
+  const options = new Set()
+  for (const b of items.value) {
+    if (periodYear.value === '' || periodYear.value === b.period_year) {
+      if (b.period_quarter != null) options.add(b.period_quarter)
+      else if (periodYear.value !== '') options.add('unknown')
+    }
+  }
+  if (periodQuarter.value !== '') options.add(periodQuarter.value)
+  return [...options]
+    .sort((a, b) => (Number(b) || 0) - (Number(a) || 0))
+    .map(value => ({ value, label: value === 'unknown' ? '未知季度' : QUARTER_NAMES[value] + '季' }))
+})
+
+function resetPeriod() {
+  periodYear.value = ''
+  periodQuarter.value = ''
+}
 // 有未下载的已播集(连载番=有新集 / 完结番=缺集)
-const hasNew = (b) => b.eps_aired != null && b.eps_aired > b.eps_downloaded
+const officialCount = b => b.eps_official ?? b.eps_downloaded
+const hasNew = b => b.eps_aired != null && b.eps_aired > officialCount(b)
 
 const groups = computed(() => {
   let list = items.value
-  if (filter.value === 'updates') list = list.filter(b => b.eps_aired != null && b.eps_aired > b.eps_downloaded)
+  if (filter.value === 'updates') list = list.filter(hasNew)
   else if (filter.value !== 'all') list = list.filter(b => b.airing_status === filter.value)
   const sf = srcFilter.value
   if (sf === 'bd') list = list.filter(b => b.has_bd)
   else if (sf === 'bd_owned') list = list.filter(b => b.has_bd && b.bd_owned)
   else if (sf === 'bd_unowned') list = list.filter(b => b.has_bd && !b.bd_owned)
-  else if (sf === 'web') list = list.filter(b => b.has_web)
+  else if (sf === 'web') list = list.filter(b => b.kind === 'tv' ? b.web_active_eps > 0 : b.has_web)
   const kw = keyword.value.trim().toLowerCase()
   if (kw) list = list.filter(b =>
     b.title.toLowerCase().includes(kw) || (b.studio || '').toLowerCase().includes(kw))
 
+  const year = periodYear.value
+  const quarter = periodQuarter.value
+  if (year === 'unknown') list = list.filter(b => b.period_year == null)
+  else if (year !== '') list = list.filter(b => b.period_year === year)
+  if (quarter === 'unknown') list = list.filter(b => b.period_quarter == null)
+  else if (quarter !== '') list = list.filter(b => b.period_quarter === quarter)
+
   const map = new Map()
   for (const b of list) {
-    const key = b.season || (b.year ? `${b.year}年` : '未知季度')
+    const key = b.period_year == null ? '未知放送时间'
+      : b.period_quarter == null ? `${b.period_year}年 · 未知季度`
+      : `${b.period_year}${QUARTER_NAMES[b.period_quarter]}`
     if (!map.has(key)) map.set(key, [])
     map.get(key).push(b)
   }
   return [...map.entries()]
     .map(([season, list]) => ({
       season, list,
-      _sort: (list[0].year || 0) * 10 + (SEASON_ORDER[season.slice(-1)] || 0),
+      _sort: (list[0].period_year || 0) * 10 + (list[0].period_quarter || 0),
     }))
     .sort((a, b) => b._sort - a._sort)
 })
 
 const visibleIds = computed(() => groups.value.flatMap(g => g.list.map(b => b.id)))
+watch(visibleIds, ids => {
+  const visible = new Set(ids)
+  selected.value = new Set([...selected.value].filter(id => visible.has(id)))
+})
 const allSelected = computed(() =>
   visibleIds.value.length > 0 && visibleIds.value.every(id => selected.value.has(id)))
 
@@ -109,8 +161,6 @@ async function reload({ verifyFiles = true, background = false } = {}) {
     if (!background) throw e
     return
   }
-  const ids = new Set(items.value.map(b => b.id))
-  selected.value = new Set([...selected.value].filter(id => ids.has(id)))
 }
 
 function scheduleVerifiedReload() {
@@ -225,7 +275,7 @@ onUnmounted(() => {
 
 <template>
   <div class="page">
-    <div class="row" style="margin-bottom: 10px; flex-wrap: wrap;">
+    <div class="row library-toolbar">
       <div class="page-title" style="margin: 0;">番剧库</div>
       <div class="spacer" />
       <div class="search-wrap">
@@ -266,6 +316,30 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <search class="period-nav" aria-label="按放送时间筛选">
+      <div class="period-field">
+        <label for="library-year">年份</label>
+        <select id="library-year" v-model="periodYear" name="year" class="input"
+                @change="periodQuarter = ''">
+          <option value="">全部年份</option>
+          <option v-for="year in years" :key="year" :value="year">{{ year }} 年</option>
+          <option v-if="hasUnknownYear" value="unknown">未知年份</option>
+        </select>
+      </div>
+      <div class="period-field">
+        <label for="library-quarter">季度</label>
+        <select id="library-quarter" v-model="periodQuarter" name="quarter" class="input"
+                :disabled="periodYear === 'unknown' || !quarterOptions.length">
+          <option value="">全部季度</option>
+          <option v-for="option in quarterOptions" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </div>
+      <button v-if="periodYear !== '' || periodQuarter !== ''" type="button"
+              class="btn sm" @click="resetPeriod">清除时间筛选</button>
+    </search>
+
     <div v-if="scan" class="scan-bar card">
       <template v-if="scan.error"><span style="color: var(--red);">扫描失败:{{ scan.error }}</span></template>
       <template v-else>
@@ -284,11 +358,11 @@ onUnmounted(() => {
     </div>
 
     <div v-if="manageMode" class="batch-bar card">
-      <button class="btn sm" @click="allSelected ? clearSel() : selectAll()">
+      <button class="btn sm" :disabled="!visibleIds.length" @click="allSelected ? clearSel() : selectAll()">
         {{ allSelected ? '取消全选' : '全选' }}
       </button>
       <button class="btn sm" :disabled="!selected.size" @click="clearSel">清空选择</button>
-      <span class="muted" style="font-size: 12.5px;">已选 {{ selected.size }} 部</span>
+      <span class="muted batch-count">已选 {{ selected.size }} 部</span>
       <div class="spacer" />
       <button class="btn sm primary" :disabled="!selected.size || busy || autoScan?.running"
               @click="autoConfirm = { ids: [...selected] }"
@@ -345,7 +419,7 @@ onUnmounted(() => {
       </button>
     </div>
     <div v-else-if="!groups.length" class="empty card">
-      {{ keyword ? '没有匹配的番剧' : '番剧库还是空的 — 去订阅管理添加第一部番剧吧' }}
+      {{ items.length ? '没有符合当前筛选的番剧' : '番剧库还是空的 — 去订阅管理添加第一部番剧吧' }}
     </div>
 
     <section v-for="g in groups" :key="g.season" class="season-group">
@@ -373,8 +447,8 @@ onUnmounted(() => {
                   title="已检测到 BD 原盘,但尚无生效的 BD 正片">仅BD原盘</span>
             <!-- TV 角标始终显示已下载进度;红点表示另有已播但未下载的集 -->
             <div class="ep-badge" v-if="b.kind === 'tv' && b.eps_total" :class="{ 'has-new': hasNew(b) }"
-                 :title="b.eps_aired != null ? `已播 ${b.eps_aired}/${b.eps_total},已下载 ${b.eps_downloaded}` : `已下载 ${b.eps_downloaded}/${b.eps_total}`">
-              <span v-if="hasNew(b)" class="nd" />{{ b.eps_downloaded }}/{{ b.eps_total }}
+                 :title="`正式版已入库 ${officialCount(b)}/${b.eps_total}${b.eps_aired != null ? '，已播 ' + b.eps_aired : ''}`">
+              <span v-if="hasNew(b)" class="nd" /><template v-if="b.eps_preview">先行 {{ b.eps_preview }} · 正式 </template>{{ officialCount(b) }}/{{ b.eps_total }}
             </div>
             <div class="ep-badge kind" v-else-if="b.kind && b.kind !== 'tv'" :class="{ dim: !b.has_resource }">
               {{ b.kind === 'movie' ? '剧场版' : 'OVA' }}{{ b.has_resource ? '' : '·未入库' }}
@@ -476,6 +550,7 @@ onUnmounted(() => {
   display: flex; align-items: center; gap: 8px; padding: 10px 16px; margin-bottom: 16px;
   position: sticky; top: 8px; z-index: 10; border-color: var(--accent-dim);
 }
+.batch-count { font-size: 12.5px; white-space: nowrap; }
 .scan-bar {
   display: flex; align-items: center; gap: 8px; padding: 9px 16px; margin-bottom: 16px;
   font-size: 12.5px; border-color: var(--accent-dim); flex-wrap: wrap;
@@ -532,8 +607,21 @@ onUnmounted(() => {
 .score { color: var(--accent); flex-shrink: 0; }
 .studio { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
 .empty { text-align: center; padding: 60px; color: var(--text-dim); }
+.library-toolbar { margin-bottom: 10px; flex-wrap: wrap; }
+@media (min-width: 769px) {
+  .library-toolbar { padding-inline-end: 48px; }
+}
 .filters { display: flex; gap: 6px; flex-wrap: wrap; }
-.src-row { margin-top: -4px; margin-bottom: 18px; }
+.src-row { margin-top: -4px; margin-bottom: 12px; }
+.period-nav { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-bottom: 18px; }
+.period-field { display: grid; gap: 4px; }
+.period-field label { font-size: 0.8125rem; color: var(--text-dim); }
+.period-field select { min-inline-size: 7rem; }
+.period-nav .btn { min-block-size: 34px; }
+@media (pointer: coarse) {
+  .period-field select { font-size: 1rem; }
+  .period-field select, .period-nav .btn { min-block-size: 48px; }
+}
 .bd-filter { position: relative; display: inline-flex; }
 .bd-menu {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 104px;
@@ -548,6 +636,8 @@ onUnmounted(() => {
 .bd-menu-item.on { color: var(--accent); }
 
 @media (max-width: 768px) {
+  .batch-bar { flex-wrap: wrap; top: 56px; }
+  .batch-bar .spacer { display: none; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 10px; }
   .search-wrap { width: 100%; order: 3; }
   .search-box { width: 100%; }

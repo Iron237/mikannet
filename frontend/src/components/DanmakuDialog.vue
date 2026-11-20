@@ -21,13 +21,15 @@ const message = ref('')
 const existing = ref('')
 const controller = new AbortController()
 const names = { dandan_local: '弹弹play站内', dandan_combined: '弹弹play综合', bilibili: '哔哩哔哩', bahamut: '巴哈姆特动画疯', local: '本地 XML' }
-const statuses = { ok: '可用', empty: '无结果', restricted: '访问受限', unconfigured: '未配置', unavailable: '不可用' }
+const statuses = { ok: '可用', empty: '无结果', restricted: '访问受限', unconfigured: '未配置', unavailable: '不可用', manual: '需指定来源或集号' }
 const key = c => c.source + ':' + c.id
 const picks = computed(() => (result.value?.choices || []).filter(c => selected.value.includes(key(c)))
   .map(c => ({ source: c.source, id: c.id, shift: Number(offsets.value[key(c)] || 0) })))
 const canSave = computed(() => report.value?.count > 0 && report.value.sources.every(s => s.status === 'ok'))
 watch(picks, () => { report.value = null })
-function changeMode() { selected.value = []; report.value = null }
+function changeMode() {
+  if (!merge.value) selected.value = selected.value.slice(0, 1)
+}
 function choose(c) {
   const k = key(c)
   if (!merge.value) { selected.value = [k]; return }
@@ -38,19 +40,33 @@ function choose(c) {
 }
 const seconds = t => t == null ? '时长未知' : Math.floor(t / 60) + '分' + Math.floor(t % 60) + '秒'
 async function lookup(initial = false) {
-  busy.value = true; error.value = ''; report.value = null; selected.value = []; result.value = null
+  if (busy.value) return
+  busy.value = true; error.value = ''
   message.value = '正在查询分集…'
+  const link = initial ? '' : reference.value.trim()
   try {
     const params = new URLSearchParams()
     if (!initial) {
       params.set('anime', anime.value.trim()); params.set('episode', episode.value.trim())
-      params.set('reference', reference.value.trim())
+      params.set('reference', link)
     }
     const r = await api.get(endpoint + '/sources?' + params, controller.signal)
-    result.value = r
-    offsets.value = Object.fromEntries(r.choices.map(c => [key(c), c.shift]))
+    if (controller.signal.aborted) return
+    if (link) {
+      const choices = new Map((result.value?.choices || []).filter(c => c.source !== 'local').map(c => [key(c), c]))
+      for (const c of r.choices) choices.set(key(c), c)
+      result.value = { ...r, sources: { ...result.value?.sources, ...r.sources }, choices: [...choices.values()] }
+      selected.value = selected.value.filter(k => choices.has(k))
+      offsets.value = { ...Object.fromEntries(r.choices.map(c => [key(c), c.shift])), ...offsets.value }
+      if (reference.value.trim() === link) reference.value = ''
+    } else {
+      result.value = r
+      selected.value = []
+      offsets.value = Object.fromEntries(r.choices.map(c => [key(c), c.shift]))
+    }
     existing.value = r.existing_url || ''
-    message.value = r.choices.length ? '核对节目、集数和版本后选择来源。' : '没有找到候选，可尝试原文或繁体番名，或粘贴原始分集页。'
+    message.value = r.choices.some(c => c.source !== 'local') ? '核对节目、集数和版本后选择来源。' :
+      '没有找到网络候选，可指定集号或粘贴原始分集页。'
   } catch (e) { if (!controller.signal.aborted) error.value = e.message; message.value = '' }
   finally { busy.value = false }
 }
@@ -84,13 +100,16 @@ onUnmounted(() => controller.abort())
     <div class="row"><h3 id="danmaku-title">单集弹幕</h3><span class="spacer" />
       <button type="button" class="btn sm" autofocus @click="dialog.close()">关闭</button></div>
     <p class="filename">{{ filename }}</p>
-    <p v-if="result" class="muted">本地第 {{ result.target.season || '?' }} 季 · 候选集号 {{ result.target.episode_numbers.join(' / ') || '未知' }} · {{ seconds(result.target.duration) }}</p>
+    <p v-if="result" class="muted">本地第 {{ result.target.season || '?' }} 季 · {{ result.target.phase === 'preview' ? '先行版' : '正式版' }} · 本地集号 {{ result.target.episode_numbers.join(' / ') || '未知' }} · {{ seconds(result.target.duration) }}</p>
+    <p v-if="result?.target.phase === 'preview'" role="note">先行集号可能与正片不同。请核对剪辑和时长后再选择，整体偏移只能校正固定时间差。</p>
     <a v-if="existing" :href="existing" download>下载已有 XML</a>
     <form class="search" @submit.prevent="lookup(false)">
       <label>番名<input v-model="anime" class="input" maxlength="160" /></label>
       <label>指定集号<input v-model="episode" class="input" placeholder="如 1 或 S1" pattern="[CSO]?[1-9][0-9]{0,4}" /></label>
-      <label class="wide">原始分集页（选填）<input v-model="reference" class="input" placeholder="B 站 ep 或动画疯 sn 链接" /></label>
-      <button class="btn sm" :disabled="busy">搜索来源</button>
+      <label class="wide">原始分集页（选填）<input v-model="reference" class="input" maxlength="300"
+        aria-describedby="danmaku-reference-help" placeholder="B 站 ep 或动画疯 sn 链接" /></label>
+      <span id="danmaku-reference-help" class="muted wide">可逐个添加原始分集页，已有候选和选择会保留。</span>
+      <button type="submit" class="btn sm" :disabled="busy">{{ reference.trim() ? '添加原始分集页' : '搜索来源' }}</button>
     </form>
     <p role="status">{{ message }}</p><p v-if="error" role="alert">{{ error }}</p>
     <template v-if="result">

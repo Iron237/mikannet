@@ -33,17 +33,22 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 
 | 目标 | 工具与调用顺序 |
 | --- | --- |
-| 新增追番 | `search_anime` → `recommend_subgroups` → `preview_subscription` → `create_subscription`。预览接口的 `bangumi_id` 使用蜜柑 ID。创建只追新集的订阅时，在 `body` 传 `backfill: false`。 |
+| 新增追番 | `search_anime` → `recommend_subgroups` → `preview_subscription` → `create_subscription`。预览的 `bangumi_id` 使用蜜柑 ID。应用偏好时，将推荐返回的 `release_filter` 中两个字段作为预览参数，并将整个对象放进创建的 `body.release_filter`。规则会固定在此订阅上，可通过 `update_subscription` 修改或传 null 关闭。BD 偏好用于推荐排序。只追新集在创建时传 `backfill: false`。 |
 | 管理订阅 | `list_subscriptions` 拿本地 ID，`poll_subscription` 立即轮询，`update_subscription` 传 `body: {"enabled": false}` 停用，或使用 `replace_subscription_source` 换组。 |
 | 处理下载异常 | `list_downloads` 分别传 `status: "download_error"` 或 `"submit_failed"`，核对任务后使用 `resume_download` 或 `retry_postprocess`。删除操作的 `delete_files=true` 会影响物理文件。 |
+| 按放送时间查番剧库 | 先用 `library_periods` 查看实际入库年份与季度，再调用 `list_library`，例如 `{"year":2026,"quarter":2,"verify_files":false}`。季度 1–4 对应冬、春、夏、秋。只传 `year` 查整年，只传 `quarter` 跨年查同一季度。用 `unknown_date:true` 查看未知年份，另传 `year` 查看该年未知季度。此参数与 `quarter` 互斥。列表用 `period_year`、`period_quarter` 表示筛选所用的首播时间，未知字段为 null。 |
+| 区分正式与先行 | `list_library` 中 `eps_official` 是本季正式正片覆盖，`eps_preview` 是先行版覆盖，旧字段 `eps_downloaded` 保留合并计数语义。用 `get_anime` 的 `phase` 查看相应剪辑。 |
+| 查明未提交原因 | `scan_history` 的 `result.note` 解释未提交原因。`phase_candidates` 为当前阶段合格的种子数。`resource_strategy` 的 `coverage.missing` 和 `auto.missing` 都指正式缺集，`preview_numbers` 另列先行，`outside_range` 保留待核对的正片文件。 |
 | 查缺和补番 | 从 `list_library` 取本地番剧 ID，调用 `resource_strategy`；`scan_anime` 传 `body: {"mode":"review"}` 生成候选，再用 `scan_status`、`scan_history` 查看结果，`approve_scan` 批准后提交。 |
 | 单集弹幕 | `get_anime` 指定 `section: "episodes"`，从 `files[].id` 取视频 ID；调用 `auto_danmaku`。需人工选集时改用 `match_danmaku` 或 `search_danmaku`，确认后用 `save_danmaku`。凭据在 Web 设置里配置。 |
-| 多来源弹幕 | 用 `search_danmaku_sources` 传入 `file_id`，可选 `anime`、`episode` 和 B 站或动画疯原始分集页 `reference`。按 `target` 核对 `choices` 中的平台、集号、版本和时长（秒）。候选的 `warnings` 列出季号、集号或时长不一致，`duration_delta` 为来源时长减本地时长（秒），缺少时长时返回 null。`sources` 给出各平台目录状态。 |
+| 多来源弹幕 | 用 `search_danmaku_sources` 传入 `file_id`，可选 `anime`、`episode` 和 B 站或动画疯原始分集页 `reference`。一次链接查询只返回对应平台和本地候选，可将同视频历次的候选一起选入预览。按 `target` 核对平台、集号、版本和时长（秒）。`target.phase=preview` 表示先行剪辑，初次查询仅尝试弹弹play 文件匹配和本地 XML。手动指定集号或链接后核对实际剪辑，整体偏移只能校正固定时间差。候选 `warnings` 提示需核对的差异，`duration_delta` 为来源时长减本地时长，`sources` 给出各平台目录状态。 |
 | 预览与保存 | `preview_danmaku_selection` 与 `save_danmaku_selection` 共用参数，如 `{"file_id":7,"body":{"picks":[{"source":"bilibili","id":779775,"shift":1.5}]}}`。ID 使用搜索返回的分集 ID，本地为 0。按来源返回条数和状态，负时间丢弃。先确认预览，再保存同名 XML。选中来源失败或文件已存在时保存返回 409。综合版与其他网络来源互斥。预览可在只读模式调用。 |
 | 合集检查 | `danmaku_inventory` 传入本地 `bangumi_id`，按 `next_after_id` 作为下次 `after_id` 分页。仅对 `missing` 的视频发起逐集搜索。`unavailable` 表示视频或同名路径异常。 |
 | 管理偏好 | `get_preferences` 查看生效值，之后用 `set_preferences` 提交部分字段，如 `{"body":{"danmaku_auto_download":true}}`。 |
 
 调用 `tools/list` 可读到本实例支持的完整工具及输入 schema。路径、查询参数放在工具输入顶层，JSON 请求体放在 `body`。详情页使用本地 `bangumi_id`，蜜柑搜索结果使用 `mikan_bangumi_id`。
+
+`preview_subscription` 每条返回原始 `episodes_full`、发布阶段 `phase` 和 `episode_coverage`。比较已选正片资源时，使用 `expected_start` 与 `expected_count` 确定规范编号区间，只把所选正片整数集号的 `canonical_numbers` 合并统计。编号没有依据时该字段为 null，可显示原始集号。可传 `episode_offset` 预览当前编辑值，省略时尝试使用该字幕组的已保存偏移。
 
 工具返回 `structuredContent`。成功结果包含 HTTP `status`，有正文时包含 `data`。查询列表默认每页 20 项，最多 100 项。顶层数组在 `data.items`，对象中的列表保留其字段名。按 `pages.<字段>.next_offset` 翻页，值为 null 表示已读完。分页发生在适配器内。后台任务的响应只表示已受理，后续需查询进度。HTTP 失败通过 MCP 的 `isError` 返回。写请求中断时请先查询状态。
 

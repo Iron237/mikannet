@@ -29,6 +29,7 @@ from app.parsers.title_parser import detect_source, parse
 from app.services import media_probe
 from app.services.bd_scan import (bd_is_extra_video, bd_subfolders, is_bd_release_dir,
                                   is_extra_dir)
+from app.services.episode_numbers import canonical_episode_number, season_episode_marker
 from app.services.local_import import LOCAL_SUBGROUP_ID
 
 log = logging.getLogger(__name__)
@@ -132,27 +133,33 @@ def _container_torrent(db, b: Bangumi) -> Torrent:
     return t
 
 
-def _map_episode(db, b: Bangumi, t: Torrent, p) -> int | None:
+def _map_episode(db, b: Bangumi, t: Torrent, p, filename: str) -> int | None:
     """解析结果 → episode_id(+ TorrentEpisode)。按 ep_type 归类,非正片不占正片集号。"""
     if b.kind != Kind.TV:
         return None       # 影片/OVA:不归集,文件留作「影片本体」
     ep_type = (EpisodeType(p.ep_type)
                if p.ep_type in EpisodeType._value2member_map_ else EpisodeType.REGULAR)
     if ep_type == EpisodeType.REGULAR:
-        if len(p.episodes) != 1 or p.episodes[0] <= 0:
-            return None       # 解析不出单集 → 留作「其他文件」
-        number = p.episodes[0]
-        # 集号统一到 bangumi 编号区间 [ep_start, ep_start+总集数-1]:
-        # - 原始发布名(如「- 25」)超区间上限且订阅带正偏移 → 减偏移换算
-        # - 已整理名(SxxExx 是季内序)/字幕组季内计数,低于 ep_start → 平移抬进区间
-        # 否则与 RSS 路径登记的同一集会分裂成两个 Episode。
-        start = b.ep_start or 1
-        if b.eps_total and number > start + b.eps_total - 1:
-            off = max((s.episode_offset or 0) for s in b.subscriptions) if b.subscriptions else 0
-            if off > 0 and number - off >= start:
-                number -= off
-        elif start > 1 and number < start:
-            number += start - 1
+        marker = season_episode_marker(filename)
+        offset = None
+        if marker is not None:
+            season, raw = marker
+            if season != (b.season_number or 1):
+                return None
+        elif len(p.episodes) == 1:
+            raw = p.episodes[0]
+            if p.group and not t.is_preview:
+                offsets = {sub.episode_offset or None for sub in b.subscriptions
+                           if _norm(sub.subgroup_name or "") == _norm(p.group)}
+                if len(offsets) == 1:
+                    offset = offsets.pop()
+        else:
+            return None
+        number = canonical_episode_number(raw, ep_start=1 if t.is_preview else b.ep_start,
+                                          eps_total=None if t.is_preview else b.eps_total,
+                                          offset=offset, season_relative=marker is not None)
+        if number is None:
+            return None
     else:
         number = p.episodes[0] if len(p.episodes) == 1 else None
     q = select(Episode).where(Episode.bangumi_id == b.id, Episode.type == ep_type)
@@ -214,7 +221,7 @@ def _register_file(db, b: Bangumi, t: Torrent, rel: str, abspath: Path,
         pass
     db.add(vf)
     db.flush()
-    vf.episode_id = _map_episode(db, b, t, p)
+    vf.episode_id = _map_episode(db, b, t, p, abspath.name)
     _probe_into(vf, abspath, p.resolution)
     db.flush()
     return "added"

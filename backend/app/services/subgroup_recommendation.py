@@ -15,6 +15,16 @@ def matches_language(tags: list[str], preference: str) -> bool:
     return True
 
 
+def preferred_release_filter() -> dict[str, str]:
+    language = (settings.auto_dl_sub_lang or "简中").strip()
+    language = "简中" if "简" in language else "繁中" if "繁" in language else "不限"
+    return {"resolution": settings.auto_dl_resolution or "1080p", "subtitle_language": language}
+
+
+def matches_release_filter(resolution: str | None, tags: list[str], release_filter: dict[str, str]) -> bool:
+    return resolution == release_filter["resolution"] and matches_language(tags, release_filter["subtitle_language"])
+
+
 def publication_order(published: str | None) -> int:
     match = re.search(r"(\d{4})[/\-年.](\d{1,2})[/\-月.](\d{1,2})", published or "")
     if not match:
@@ -23,11 +33,8 @@ def publication_order(published: str | None) -> int:
     return year * 10000 + month * 100 + day
 
 
-def summarize_groups(groups, *, today: date | None = None) -> list[tuple]:
-    resolution = settings.auto_dl_resolution or "1080p"
-    language = (settings.auto_dl_sub_lang or "简中").strip()
-    if "简" not in language and "繁" not in language:
-        language = "字幕不限"
+def summarize_groups(groups, *, today: date | None = None, release_filter: dict[str, str] | None = None) -> list[tuple]:
+    release_filter = release_filter or preferred_release_filter()
     today = today or datetime.now(timezone(timedelta(hours=8))).date()
     start = int((today - timedelta(days=27)).strftime("%Y%m%d"))
     end = int(today.strftime("%Y%m%d"))
@@ -48,7 +55,7 @@ def summarize_groups(groups, *, today: date | None = None) -> list[tuple]:
                 sources[parsed.source] += 1
             has_batch |= parsed.is_batch
             if (not release.torrent_url or parsed.is_preview or parsed.ep_type != "regular"
-                    or parsed.resolution != resolution or not matches_language(tags, language)):
+                    or not matches_release_filter(parsed.resolution, tags, release_filter)):
                 continue
             episodes = {int(n) for n in parsed.episodes if n >= 1 and float(n).is_integer()}
             if not episodes:
@@ -68,7 +75,9 @@ def summarize_groups(groups, *, today: date | None = None) -> list[tuple]:
                 "sources": [name for name, _ in sources.most_common()], "has_batch": has_batch}
         rank = (len(covered), len(singles), len(bd) if settings.auto_dl_prefer_bd else 0, latest)
         ongoing = (len(recent_singles), max(recent_singles.values(), default=0))
-        summary = {"resolution": resolution, "language": language, "episodes": len(covered),
+        language = release_filter["subtitle_language"]
+        summary = {"resolution": release_filter["resolution"],
+                   "language": "字幕不限" if language == "不限" else language, "episodes": len(covered),
                    "singles": len(singles), "recent_singles": len(recent_singles), "bd": len(bd),
                    "latest": f"{latest // 10000:04}-{latest // 100 % 100:02}-{latest % 100:02}" if latest else None}
         ranked.append((rank, ongoing, group, caps, summary))

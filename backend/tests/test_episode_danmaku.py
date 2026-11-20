@@ -81,7 +81,7 @@ def test_cross_season_and_editions(monkeypatch, tmp_path):
     video = tmp_path / "葬送的芙莉莲 S02E01.mp4"
     video.touch()
     show = SimpleNamespace(ep_start=29, season_number=2, title="葬送的芙莉莲")
-    file = SimpleNamespace(torrent=SimpleNamespace(subscription=SimpleNamespace(bangumi=show, episode_offset=0)),
+    file = SimpleNamespace(torrent=SimpleNamespace(is_preview=False, subscription=SimpleNamespace(bangumi=show, episode_offset=0)),
                            episode_id=1, original_name=None)
     monkeypatch.setattr(files, "_video_file", lambda *args: (file, video))
     monkeypatch.setattr(dandanplay, "configured", lambda: False)
@@ -97,7 +97,7 @@ def test_cross_season_and_editions(monkeypatch, tmp_path):
     monkeypatch.setattr(platforms, "api", api)
     db = SimpleNamespace(get=lambda *args: SimpleNamespace(number=29, type=EpisodeType.REGULAR))
     result = files.danmaku_sources(1, "", "", "", db)
-    assert result["target"] == {"season": 2, "episode_numbers": ["1", "29"], "duration": 1450}
+    assert result["target"] == {"season": 2, "episode_numbers": ["1", "29"], "duration": 1450, "phase": "regular"}
     assert result["sources"]["bilibili"]["status"] == "restricted"
     assert result["sources"]["dandan_combined"]["status"] == "unconfigured"
     assert [(c["id"], c["season"], c["number"], c["duration"]) for c in result["choices"]] == [
@@ -112,6 +112,39 @@ def test_cross_season_and_editions(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as exc:
         files.danmaku_sources(1, "", "", "https://unrelated.example/play/ep1", db)
     assert exc.value.status_code == 422
+
+
+def test_preview_clip_does_not_infer_tv_episode_or_write_sidecar(monkeypatch, tmp_path):
+    video = tmp_path / "preview-07.mp4"
+    video.touch()
+    show = SimpleNamespace(ep_start=1, season_number=1, title="番剧")
+    file = SimpleNamespace(torrent=SimpleNamespace(is_preview=True, subscription=SimpleNamespace(bangumi=show, episode_offset=0)),
+                           episode_id=1, original_name=None)
+    monkeypatch.setattr(settings, "download_root_local", tmp_path)
+    monkeypatch.setattr(settings, "danmaku_auto_download", True)
+    monkeypatch.setattr(files, "_video_file", lambda *args: (file, video))
+    monkeypatch.setattr(dandanplay, "configured", lambda: True)
+    monkeypatch.setattr(service, "video_duration", lambda *args: 480)
+    monkeypatch.setattr(dandanplay, "match", lambda *args: {"exact": False, "choices": [{"episode_id": 7}]})
+    monkeypatch.setattr(dandanplay, "search", lambda *args: pytest.fail("不得使用先行集号自动检索"))
+    called = []
+
+    def catalog(title, numbers, direct):
+        called.append(numbers)
+        return [platforms.candidate("bilibili", 42, title, "第4话", "4", seconds=1440)]
+
+    monkeypatch.setattr(platforms, "bili_catalog", catalog)
+    monkeypatch.setattr(platforms, "baha_catalog", lambda *args: [])
+    db = SimpleNamespace(get=lambda *args: SimpleNamespace(number=7, type=EpisodeType.REGULAR))
+    initial = files.danmaku_sources(1, "", "", "", db)
+    assert initial["target"]["phase"] == "preview"
+    assert initial["target"]["episode_numbers"] == ["7"]
+    assert not initial["choices"] and not called
+    assert initial["sources"]["bilibili"]["status"] == "manual"
+    assert files.auto_danmaku(1, db) == {"status": "needs_selection", "phase": "preview"}
+    assert not video.with_suffix(".xml").exists()
+    explicit = files.danmaku_sources(1, "", "", "https://www.bilibili.com/bangumi/play/ep42", db)
+    assert explicit["choices"][0]["warnings"] == ["preview_phase", "duration_mismatch"]
 
 
 def test_failed_source_never_silently_saves_partial(monkeypatch, tmp_path):

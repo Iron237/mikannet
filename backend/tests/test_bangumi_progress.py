@@ -94,12 +94,12 @@ def test_aired_weekly_fallback(db):
     assert _eps_aired(db, b) == 3
 
 
-def test_aired_capped_to_total(db):
-    """解析出的离谱大集号封顶到 eps_total。"""
+def test_unrelated_number_does_not_prove_whole_season_aired(db):
+    """区间外集号不能作为本季已播到季终的证据。"""
     b = _bangumi(db, eps_total=12)
     sub = _sub(db, b)
     _torrent(db, sub, [99], guid="x")
-    assert _eps_aired(db, b) == 12
+    assert _eps_aired(db, b) is None
 
 
 def test_aired_none_for_non_tv(db):

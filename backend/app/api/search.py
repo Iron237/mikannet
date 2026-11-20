@@ -4,8 +4,9 @@
 """
 import hashlib
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -14,7 +15,8 @@ from app.clients.mikan import mikan_client
 from app.config import settings
 from app.database import get_db
 from app.models import Bangumi
-from app.services.subgroup_recommendation import summarize_groups
+from app.schemas import SubtitleLanguage
+from app.services.subgroup_recommendation import preferred_release_filter, summarize_groups
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/search", tags=["search"])
@@ -113,6 +115,7 @@ def bangumi_detail(mikan_bangumi_id: int, db: Session = Depends(get_db)):
     local = db.execute(select(Bangumi).where(
         Bangumi.mikan_bangumi_id == mikan_bangumi_id)).scalar_one_or_none()
     subscriptions = {s.mikan_subgroup_id: s for s in local.subscriptions} if local else {}
+    release_filter = preferred_release_filter()
     return {
         "mikan_bangumi_id": d.mikan_bangumi_id,
         "title": d.title,
@@ -120,6 +123,7 @@ def bangumi_detail(mikan_bangumi_id: int, db: Session = Depends(get_db)):
         "cover": f"/api/search/cover?path={d.cover_url}" if d.cover_url else None,
         "bgmtv_subject_id": d.bgmtv_subject_id,
         "air_date": d.air_date_str,
+        "release_filter": release_filter,
         "subgroups": [{
             "subgroup_id": g.subgroup_id, "name": g.name,
             "subscribed": g.subgroup_id in subscriptions,
@@ -130,23 +134,45 @@ def bangumi_detail(mikan_bangumi_id: int, db: Session = Depends(get_db)):
             "recent_titles": [t.title for t in g.torrents[:5]],   # 兼容旧前端
             "recent": [{"title": t.title, "chips": _chips(t.title, g.name)}
                        for t in g.torrents[:5]],
-        } for g, caps, recommendation in summarize_groups(d.subgroups)],
+        } for g, caps, recommendation in summarize_groups(d.subgroups, release_filter=release_filter)],
     }
 
 
 @router.get("/preview")
 def preview(bangumi_id: int, subgroup_id: str, include: str = "", exclude: str = "",
-            exclude_batch: bool = False):
+            exclude_batch: bool = False,
+            resolution: Annotated[str | None, Query(min_length=1, max_length=32)] = None,
+            subtitle_language: SubtitleLanguage | None = None,
+            episode_offset: int | None = None,
+            db: Session = Depends(get_db)):
     """订阅向导第 3 步:字幕组全部发布源 + 按当前规则的实时通过/排除判定。"""
     from app.parsers.title_parser import parse
+    from app.services.phase import is_preview_release
     from app.services.rss_engine import passes_filters
+    if (resolution is None) != (subtitle_language is None):
+        raise HTTPException(422, "请同时填写分辨率和字幕语言")
+    release_filter = {"resolution": resolution, "subtitle_language": subtitle_language} if resolution is not None else None
     inc = [k for k in include.split() if k]
     exc = [k for k in exclude.split() if k]
+    local = db.scalar(select(Bangumi).where(Bangumi.mikan_bangumi_id == bangumi_id))
+    if episode_offset is None and local:
+        saved = next((sub for sub in local.subscriptions if sub.mikan_subgroup_id == subgroup_id), None)
+        episode_offset = saved.episode_offset if saved else None
+    expected_start = local.ep_start if local and local.ep_start and local.eps_total and local.eps_total > 0 else None
+    expected_count = local.eps_total if expected_start is not None else None
     items = mikan_client.fetch_rss(bangumi_id, subgroup_id)
     out = []
     for it in items:
         parsed = parse(it.title)
-        ok, reason = passes_filters(it.title, parsed, inc, exc, exclude_batch)
+        ok, reason = passes_filters(it.title, parsed, inc, exc, exclude_batch, release_filter)
+        is_preview = is_preview_release(parsed.is_preview, local.air_date if local else None,
+                                        it.published_at.date() if it.published_at else None)
+        canonical = None
+        raw_numbers = [int(n) for n in parsed.episodes if n > 0 and float(n).is_integer()]
+        if expected_start is not None and not is_preview and parsed.ep_type == "regular" and raw_numbers:
+            shifted = [n - (episode_offset or 0) for n in raw_numbers]
+            if all(expected_start <= n < expected_start + expected_count for n in shifted):
+                canonical = shifted
         out.append({
             "guid": it.guid, "title": it.title, "size": it.size,
             "torrent_url": it.torrent_url,
@@ -155,6 +181,9 @@ def preview(bangumi_id: int, subgroup_id: str, include: str = "", exclude: str =
             # 完整集号列表(不截断)供前端算「完整度」覆盖:曾复用上面截断版,
             # [01-24] 合集被当只覆盖 2 集 → 误报缺 3-24
             "episodes_full": parsed.episodes,
+            "phase": "preview" if is_preview else "regular",
+            "episode_coverage": {"expected_start": expected_start, "expected_count": expected_count,
+                                 "canonical_numbers": canonical},
             "is_batch": parsed.is_batch, "version": parsed.version,
             "chips": _chips(it.title, None),    # 集号/分辨率/字幕语言/片源/合集/版本(tag 化展示)
             "pass": ok, "reason": reason,

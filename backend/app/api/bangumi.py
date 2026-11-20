@@ -1,9 +1,12 @@
 """番剧库与详情(虚拟库视图,ADR-0001:全部由数据库渲染)。"""
 import logging
+import re
 import time
 from collections import defaultdict
+from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -13,6 +16,7 @@ from app.models import (AutoScanLog, Bangumi, BdRelease, Episode, EpisodeType, K
                         Subscription, Torrent, TorrentEpisode, TorrentStatus, VideoFile)
 from app.services.local_import import LOCAL_SUBGROUP_ID
 from app.services.download_paths import media_file_exists
+from app.services.phase import aired_chapters, broadcast_status
 
 router = APIRouter(prefix="/api/bangumi", tags=["bangumi"])
 log = logging.getLogger(__name__)
@@ -61,15 +65,99 @@ def _file_out(f) -> dict:
     }
 
 
+def _library_period(year: int | None, season: str | None,
+                    air_date: str | None) -> tuple[int | None, int | None]:
+    """优先使用首播日，兼容只保存季度或年份的旧记录。"""
+    raw_date = (air_date or "").strip().replace("/", "-")
+    try:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}", raw_date):
+            raw_date += "-01"
+        start = date.fromisoformat(raw_date[:10])
+    except ValueError:
+        pass
+    else:
+        return start.year, (start.month - 1) // 3 + 1
+
+    match = re.fullmatch(r"([0-9]{4})[年 ]?([冬春夏秋])", (season or "").strip())
+    if match and int(match[1]) > 0:
+        return int(match[1]), "冬春夏秋".index(match[2]) + 1
+    if year is not None and 1 <= year <= 9999:
+        return year, None
+    if re.fullmatch(r"[0-9]{4}", raw_date) and int(raw_date) > 0:
+        return int(raw_date), None
+    return None, None
+
+
+@router.get("/periods")
+def library_periods(db: Session = Depends(get_db)):
+    """列出库内实际可用的年份和季度，无需读取媒体文件。"""
+    counts: dict[int, dict[int | None, int]] = defaultdict(lambda: defaultdict(int))
+    unknown_count = 0
+    metadata = db.execute(select(Bangumi.year, Bangumi.season_str, Bangumi.air_date))
+    for year, season, air_date in metadata:
+        period_year, quarter = _library_period(year, season, air_date)
+        if period_year is None:
+            unknown_count += 1
+        else:
+            counts[period_year][quarter] += 1
+
+    return {
+        "years": [
+            {"year": year, "count": sum(quarters.values()),
+             "quarters": [{"quarter": quarter, "count": quarters[quarter]}
+                          for quarter in range(4, 0, -1) if quarter in quarters],
+             "unknown_quarter_count": quarters.get(None, 0)}
+            for year, quarters in sorted(counts.items(), reverse=True)
+        ],
+        "unknown_year_count": unknown_count,
+    }
+
+
+def _library_chapters(db, library_ids):
+    chapters_by_show = defaultdict(list)
+    rows = db.execute(select(Episode.bangumi_id, Episode.number, Episode.air_date)
+                      .where(Episode.bangumi_id.in_(library_ids), Episode.type == EpisodeType.REGULAR,
+                             Episode.air_date.is_not(None)))
+    for show_id, number, air_day in rows:
+        chapters_by_show[show_id].append((number, air_day))
+    return chapters_by_show
+
+
 @router.get("")
-def library(db: Session = Depends(get_db), verify_files: bool = True):
+def library(
+    db: Session = Depends(get_db),
+    verify_files: bool = True,
+    year: Annotated[int | None, Query(ge=1, le=9999, description="首播年份")] = None,
+    quarter: Annotated[int | None, Query(ge=1, le=4, description="首播季度：冬 1、春 2、夏 3、秋 4")] = None,
+    unknown_date: Annotated[bool, Query(description="仅返回缺首播年份的记录；传 year 时查该年季度不明的记录")] = False,
+):
     """番剧库封面墙。
 
     列表所需的文件、剧集、种子与 BD 原盘统计一次性批量读取，避免每部番剧重复发起
     8 次左右 SQL 查询。verify_files=False 供前端首屏快速展示数据库快照；首屏完成后
     再异步做实盘核对，详情页和播放入口仍始终验证真实文件。
     """
+    if unknown_date and quarter is not None:
+        raise HTTPException(422, "unknown_date 不能与 quarter 同时使用")
+
     rows = db.execute(select(Bangumi).order_by(Bangumi.created_at.desc())).scalars().all()
+    periods = {b.id: _library_period(b.year, b.season_str, b.air_date) for b in rows}
+    scoped = year is not None or quarter is not None or unknown_date
+    if scoped:
+        rows = [
+            b for b in rows
+            if (year is None or periods[b.id][0] == year)
+            and (quarter is None or periods[b.id][1] == quarter)
+            and (not unknown_date or (
+                periods[b.id][0] is None if year is None else periods[b.id][1] is None
+            ))
+        ]
+        if not rows:
+            return []
+
+    library_ids = select(Bangumi.id)
+    if scoped:
+        library_ids = library_ids.where(Bangumi.id.in_([b.id for b in rows]))
 
     file_rows = db.execute(
         select(
@@ -86,6 +174,7 @@ def library(db: Session = Depends(get_db), verify_files: bool = True):
         .join(Torrent, VideoFile.torrent_id == Torrent.id)
         .join(Subscription, Torrent.subscription_id == Subscription.id)
         .outerjoin(Episode, VideoFile.episode_id == Episode.id)
+        .where(Subscription.bangumi_id.in_(library_ids))
     ).all()
     files_by_bangumi: dict[int, list[dict]] = defaultdict(list)
     exists_by_path: dict[str, bool] = {}
@@ -107,16 +196,17 @@ def library(db: Session = Depends(get_db), verify_files: bool = True):
         select(Subscription.bangumi_id, Torrent.parsed_json,
                Subscription.episode_offset)
         .join(Torrent, Torrent.subscription_id == Subscription.id)
-        .where(Torrent.is_preview.is_(False))
+        .where(Torrent.is_preview.is_(False), Subscription.bangumi_id.in_(library_ids))
     ).all()
     torrents_by_bangumi: dict[int, list[tuple[dict, int]]] = defaultdict(list)
     for bangumi_id, parsed_json, episode_offset in torrent_rows:
         torrents_by_bangumi[bangumi_id].append(
             (parsed_json or {}, episode_offset or 0))
 
+    chapters_by_show = _library_chapters(db, library_ids)
     release_counts = dict(db.execute(
         select(BdRelease.bangumi_id, func.count(BdRelease.id))
-        .where(BdRelease.bangumi_id.is_not(None))
+        .where(BdRelease.bangumi_id.in_(library_ids))
         .group_by(BdRelease.bangumi_id)
     ).all())
 
@@ -148,8 +238,11 @@ def library(db: Session = Depends(get_db), verify_files: bool = True):
                                      (b.ep_start or 1) + b.eps_total)]
             if b.kind == Kind.TV and b.eps_total else []
         )
-        bd_numbers = [n for n, source in active_source.items() if source == "BD"]
-        web_numbers = [n for n, source in active_source.items() if source == "Web"]
+        official_numbers = {n for n in active_source if n.is_integer() and n >= (b.ep_start or 1)}
+        if expected:
+            official_numbers.intersection_update(expected)
+        bd_numbers = [n for n in official_numbers if active_source[n] == "BD"]
+        web_numbers = [n for n in official_numbers if active_source[n] == "Web"]
         release_count = int(release_counts.get(b.id, 0))
         bd_active_files = sum(1 for f in active_files if f["source"] == "BD")
         if b.kind == Kind.TV:
@@ -172,30 +265,16 @@ def library(db: Session = Depends(get_db), verify_files: bool = True):
         if b.eps_total:
             eps_downloaded = min(eps_downloaded, b.eps_total)
 
-        eps_aired = None
-        if b.kind == Kind.TV and b.eps_total:
-            start = b.ep_start or 1
-            seen = 0
-            for parsed_json, episode_offset in torrents_by_bangumi.get(b.id, []):
-                for episode in parsed_json.get("episodes") or []:
-                    try:
-                        seen = max(
-                            seen,
-                            int(float(episode)) - episode_offset - (start - 1))
-                    except (TypeError, ValueError):
-                        continue
-            if seen == 0:
-                seen = _weekly_aired(b.air_date)
-            official_downloaded = len({
-                f["episode_id"] for f in official_regular
-                if f["episode_id"] is not None and f["is_active"] and f["exists"]
-            })
-            seen = max(seen, official_downloaded)
-            eps_aired = min(seen, b.eps_total) if seen > 0 else None
+        preview_numbers = {f["episode_number"] for f in regular_files
+                           if f["is_preview"] and f["is_active"] and f["exists"]}
+
+        dated, aired = aired_chapters(chapters_by_show[b.id], b.ep_start or 1, b.eps_total)
+        eps_aired = _aired_count(b, torrents_by_bangumi.get(b.id, []), dated, aired, len(official_numbers))
 
         out.append({
             "id": b.id, "title": b.title, "year": b.year, "season": b.season_str,
-            "studio": b.studio, "score": b.score, "airing_status": b.airing_status.value,
+            "period_year": periods[b.id][0], "period_quarter": periods[b.id][1],
+            "studio": b.studio, "score": b.score, "airing_status": broadcast_status(b, dated, aired),
             "kind": b.kind.value, "auto_best": b.auto_best, "auto_mode": b.auto_mode,
             "auto_download_disabled": b.auto_download_disabled,
             "has_mikan": b.mikan_bangumi_id is not None,
@@ -205,6 +284,7 @@ def library(db: Session = Depends(get_db), verify_files: bool = True):
             # 影片/OVA 没有"正片集"概念,用是否有入库文件表达"已入库"。
             "has_resource": bool(active_files),
             "eps_downloaded": eps_downloaded,
+            "eps_official": len(official_numbers), "eps_preview": len(preview_numbers),
             "eps_aired": eps_aired,
             "has_bd": bd_status != "none",
             "has_web": any(f["source"] == "Web" for f in active_files),
@@ -229,19 +309,24 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
     """
     rows = db.execute(
         select(Episode.number, VideoFile.id, VideoFile.source, VideoFile.is_active,
-               VideoFile.is_preferred, VideoFile.relative_path, VideoFile.size)
+               VideoFile.is_preferred, VideoFile.relative_path, VideoFile.size, Torrent.is_preview)
         .join(VideoFile, VideoFile.episode_id == Episode.id)
         .join(Torrent, VideoFile.torrent_id == Torrent.id)
         .where(Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
-               Episode.number.is_not(None), Torrent.is_preview.is_(False))).all()
+               Episode.number.is_not(None))).all()
     rank = {"BD": 0, "Web": 1}
     active: dict[float, str] = {}
     fallback: dict[float, set[str]] = {}
     versions: dict[float, list[dict]] = {}
-    for number, file_id, source, is_active, is_preferred, relative_path, size in rows:
+    preview_numbers = set()
+    for number, file_id, source, is_active, is_preferred, relative_path, size, preview in rows:
         num = float(number)
         src = source or "未知"
         exists = _file_exists(relative_path) if verify_files else True
+        if preview:
+            if exists and is_active:
+                preview_numbers.add(num)
+            continue
         versions.setdefault(num, []).append({
             "id": file_id, "source": src, "active": bool(is_active and exists),
             "recorded_active": bool(is_active), "exists": exists,
@@ -257,6 +342,12 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
     expected = [float(n) for n in _expected_episode_numbers(
         db, b, verify_files=verify_files)]
     missing = [n for n in expected if n not in active]
+    outside = set()
+    if b.kind == Kind.TV:
+        start = b.ep_start or 1
+        outside = {n for n in versions if not n.is_integer() or n < start
+                   or (b.eps_total and n >= start + b.eps_total)}
+    active = {n: src for n, src in active.items() if n not in outside}
     bd = sorted(n for n, src in active.items() if src == "BD")
     web = sorted(n for n, src in active.items() if src == "Web")
     unknown = sorted(n for n, src in active.items() if src not in ("BD", "Web"))
@@ -282,7 +373,7 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
         bd_status = "active"
 
     episodes = []
-    numbers = sorted(set(expected) | set(active) | set(fallback))
+    numbers = sorted((set(expected) | set(active) | set(fallback)) - outside)
     for n in numbers:
         episodes.append({
             "number": int(n) if float(n).is_integer() else n,
@@ -310,6 +401,8 @@ def _resource_coverage(db: Session, b: Bangumi, include_cleanup: bool = False,
         "web": [int(n) if n.is_integer() else n for n in web],
         "unknown": [int(n) if n.is_integer() else n for n in unknown],
         "missing": [int(n) if n.is_integer() else n for n in missing],
+        "outside_range": [{"number": n, "versions": versions[n]} for n in sorted(outside)],
+        "preview_numbers": sorted(preview_numbers),
         "fallback_count": len(fallback),
         "episodes": episodes,
         "bd_status": bd_status,
@@ -349,7 +442,7 @@ def _eps_done(db: Session, b: Bangumi, official_only: bool = False,
     封顶规避:跨季连续编号(S2 编 13-24)/ 错误元数据 / 旧整理残留的幽灵集 等导致的「超过总集数」。
     official_only:只数正式流(先行放送内容不算,「已播」推断用)。
     """
-    q = (select(Episode.id, VideoFile.relative_path)
+    q = (select(Episode.number, VideoFile.relative_path)
          .join(VideoFile, VideoFile.episode_id == Episode.id)
          .where(Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
                 VideoFile.is_active.is_(True)))
@@ -357,8 +450,10 @@ def _eps_done(db: Session, b: Bangumi, official_only: bool = False,
         q = q.join(Torrent, VideoFile.torrent_id == Torrent.id).where(
             Torrent.is_preview.is_(False))
     rows = db.execute(q.distinct()).all()
-    n = len({episode_id for episode_id, path in rows
-             if not verify_files or _file_exists(path)})
+    start = b.ep_start or 1
+    n = len({n for n, path in rows if n is not None and float(n).is_integer()
+             and (not official_only or (n >= start and (not b.eps_total or n < start + b.eps_total)))
+             and (not verify_files or _file_exists(path))})
     return min(n, b.eps_total) if b.eps_total else n
 
 
@@ -375,6 +470,28 @@ def _weekly_aired(air_date: str | None) -> int:
     return days // 7 + 1 if days >= 0 else 0
 
 
+def _aired_count(b, torrents, dated, aired, official_count):
+    if b.kind != Kind.TV:
+        return None
+    start = b.ep_start or 1
+    seen = max(aired, default=start - 1) - start + 1
+    for parsed, offset in torrents:
+        if not parsed or parsed.get("ep_type", "regular") != "regular":
+            continue
+        mapping = parsed.get("episode_number_map")
+        for raw in parsed.get("episodes") or []:
+            try:
+                n = float(mapping[str(float(raw))]) if mapping else float(raw) - (offset or 0)
+            except (ValueError, TypeError, KeyError):
+                continue
+            if n.is_integer() and n >= start and (not b.eps_total or n < start + b.eps_total):
+                seen = max(seen, int(n) - start + 1)
+    if not seen and not dated:
+        seen = _weekly_aired(b.air_date)
+    seen = max(seen, official_count)
+    return (min(seen, b.eps_total) if b.eps_total else seen) or None
+
+
 def _eps_aired(db: Session, b: Bangumi, verify_files: bool = False) -> int | None:
     """已播/已发布集数(真实更新情况):取该番**所有种子**(含 SKIPPED 留痕)`parsed_json`
     解析出的最大正片集号 = 真实「种子已出到第几集」;没见过种子时按首播日 + 周更推算。封顶到总集数。
@@ -386,42 +503,15 @@ def _eps_aired(db: Session, b: Bangumi, verify_files: bool = False) -> int | Non
     """
     if b.kind != Kind.TV:
         return None
-    start = b.ep_start or 1
-    seen = 0   # 已播「第几集」(数量口径,1..eps_total)
-    # 只看正式流的种子:先行放送(官方开播前的网络先行)不算「已播」
     rows = db.execute(
         select(Torrent.parsed_json, Subscription.episode_offset)
         .join(Subscription, Torrent.subscription_id == Subscription.id)
         .where(Subscription.bangumi_id == b.id, Torrent.is_preview.is_(False))).all()
-    for pj, offset in rows:
-        for e in (pj or {}).get("episodes") or []:
-            try:
-                # 原始集号 → bangumi 编号(减订阅偏移)→ 数量口径(减 ep_start-1)
-                seen = max(seen, int(float(e)) - (offset or 0) - (start - 1))
-            except (TypeError, ValueError):
-                continue
-    # 精确章节日期优先于「首播日 + 周更」外推。日本深夜番常把周四 24:30
-    # 记作周四日期，故只把早于今天的章节判为已播；当天若资源已发布，上面的种子
-    # 最大集号会即时纳入。
-    from datetime import date
     dated_rows = db.execute(select(Episode.number, Episode.air_date).where(
         Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
         Episode.number.is_not(None), Episode.air_date.is_not(None))).all()
-    today = date.today()
-    for number, air_date in dated_rows:
-        try:
-            aired_on = date.fromisoformat(air_date[:10].replace("/", "-"))
-            if aired_on < today:
-                seen = max(seen, int(float(number)) - (start - 1))
-        except (TypeError, ValueError):
-            continue
-    if seen == 0 and not dated_rows:
-        seen = _weekly_aired(b.air_date)
-    # 已下载的正式集必然已播 → 下限(只用正式流数,先行集齐不代表官方播过)
-    seen = max(seen, _eps_done(db, b, official_only=True, verify_files=verify_files))
-    if seen <= 0:
-        return None
-    return min(seen, b.eps_total) if b.eps_total else seen
+    dated, aired = aired_chapters(dated_rows, b.ep_start or 1, b.eps_total)
+    return _aired_count(b, rows, dated, aired, _eps_done(db, b, official_only=True, verify_files=verify_files))
 
 
 def _expected_episode_numbers(db: Session, b: Bangumi,
@@ -517,6 +607,7 @@ def resource_issues(verify_files: bool = True, db: Session = Depends(get_db)):
     from datetime import datetime, timezone
 
     groups = [
+        {"key": "episode_range", "label": "正片集号待核对", "severity": "warning", "items": []},
         {"key": "missing_files", "label": "文件记录失效", "severity": "error", "items": []},
         {"key": "failed_tasks", "label": "下载任务失败", "severity": "error", "items": []},
         {"key": "missing_episodes", "label": "已播但缺集", "severity": "warning", "items": []},
@@ -543,6 +634,9 @@ def resource_issues(verify_files: bool = True, db: Session = Depends(get_db)):
         coverage = _resource_coverage(
             db, b, include_cleanup=True, verify_files=verify_files)
         aired = _eps_aired(db, b, verify_files=verify_files)
+        if coverage["outside_range"]:
+            unusual = [v["number"] for v in coverage["outside_range"]]
+            add("episode_range", b, "正片集号不在本季范围内，需核对分季或特典", episodes=unusual)
         if aired and coverage["missing"]:
             start = b.ep_start or 1
             aired_numbers = set(range(start, start + aired))
@@ -674,18 +768,21 @@ def auto_scan(payload: dict, db: Session = Depends(get_db)):
 def calendar(db: Session = Depends(get_db)):
     """放送日历:连载中番剧按星期分组(0=周一 … 6=周日)。"""
     from app.models import AiringStatus
-    rows = db.execute(select(Bangumi).where(
-        Bangumi.airing_status == AiringStatus.AIRING)).scalars().all()
+    rows = db.scalars(select(Bangumi)).all()
+    chapters = _library_chapters(db, select(Bangumi.id))
     days: list[list] = [[] for _ in range(7)]
     unknown = []
     for b in rows:
+        dated, aired = aired_chapters(chapters[b.id], b.ep_start or 1, b.eps_total)
+        if broadcast_status(b, dated, aired) != AiringStatus.AIRING.value:
+            continue
         entry = {
             "id": b.id, "title": b.title, "poster": _poster_url(b),
             "score": b.score, "eps_total": b.eps_total,
             "ep_start": b.ep_start or 1,   # 放送表按 bangumi 编号显示「第 N 话」
             "air_date": b.air_date,        # 未开播的显示「N月N日开播」
             "upcoming": _upcoming_this_week(db, b),   # 前瞻:下一话何时更新
-            "eps_downloaded": _eps_done(db, b, verify_files=True),
+            "eps_downloaded": _eps_done(db, b, official_only=True, verify_files=True),
             "eps_aired": _eps_aired(db, b, verify_files=True),
         }
         up = entry["upcoming"]
@@ -740,6 +837,8 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
     episodes = db.execute(select(Episode).where(Episode.bangumi_id == b.id)).scalars().all()
     episodes.sort(key=lambda e: (_TYPE_ORDER.get(e.type, 9),
                                  e.number if e.number is not None else 1e9))
+    dated, aired = aired_chapters(((ep.number, ep.air_date) for ep in episodes if ep.type == EpisodeType.REGULAR),
+                                 b.ep_start or 1, b.eps_total)
     eps_out = []
     for ep in episodes:
         torrents = db.execute(
@@ -780,8 +879,8 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
                 except ValueError:
                     pass
         eps_out.append({
-            "id": ep.id, "number": ep.number, "type": ep.type.value, "title": ep.title,
-            "air_date": ep.air_date,   # 每集精确放送日(bgm.tv 章节同步)
+            "id": ep.id, "number": ep.number, "type": ep.type.value, "title": None if want_preview else ep.title,
+            "air_date": None if want_preview else ep.air_date,   # 每集精确放送日(bgm.tv 章节同步)
             "status": "missing" if archived_without_file
                       else (current.status.value if current else
                             ("archived" if ep_files else empty_synced_status)),
@@ -823,7 +922,7 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
                       if b.mikan_bangumi_id else None),
         "title": b.title, "title_original": b.title_original,
         "year": b.year, "season": b.season_str, "studio": b.studio, "score": b.score,
-        "summary": b.summary, "airing_status": b.airing_status.value, "kind": b.kind.value,
+        "summary": b.summary, "airing_status": broadcast_status(b, dated, aired), "kind": b.kind.value,
         "eps_total": b.eps_total, "poster": _poster_url(b),
         "backdrop": f"/data/{b.backdrop_path}" if b.backdrop_path else None,
         "bgmtv_subject_id": b.bgmtv_subject_id, "tmdb_id": b.tmdb_id,
@@ -881,6 +980,7 @@ def _sub_out(s: Subscription) -> dict:
         "enabled": s.enabled, "is_local": is_local, "source": _sub_source(s),
         "exclude_batch": s.exclude_batch, "backfill": s.backfill,
         "include_keywords": s.include_keywords or [], "exclude_keywords": s.exclude_keywords or [],
+        "release_filter": s.release_filter,
         "pinned_guids": s.pinned_guids or [], "blocked_guids": s.blocked_guids or [],
         "episode_offset": s.episode_offset or 0,
         "last_poll_ok": s.last_poll_ok, "last_poll_error": s.last_poll_error,
@@ -975,42 +1075,28 @@ def batch_delete(payload: dict, db: Session = Depends(get_db)):
 @router.get("/{bangumi_id}/auto-status")
 def auto_status(bangumi_id: int, db: Session = Depends(get_db)):
     """自动补全与升级状态:开关、审计、内部任务、缺集与在途。"""
-    from app.services import auto_best
     b = db.get(Bangumi, bangumi_id)
     if not b:
         raise HTTPException(404)
+    return _auto_status(db, b, _resource_coverage(db, b, verify_files=True)["missing"])
+
+
+def _auto_status(db: Session, b: Bangumi, missing: list) -> dict:
+    from app.services import auto_best
     # auto 容器订阅的种子按状态分布
     counts: dict[str, int] = {}
     last_activity = None
     auto_sub_id = db.execute(select(Subscription.id).where(
         Subscription.bangumi_id == b.id,
         Subscription.mikan_subgroup_id == auto_best.AUTO_SUBGROUP_ID)).scalar_one_or_none()
-    in_flight_eps: set[float] = set()
     if auto_sub_id:
         for t in db.execute(select(Torrent).where(
                 Torrent.subscription_id == auto_sub_id)).scalars():
             counts[t.status.value] = counts.get(t.status.value, 0) + 1
             if t.created_at and (last_activity is None or t.created_at > last_activity):
                 last_activity = t.created_at
-            if t.status in (TorrentStatus.PENDING, TorrentStatus.DOWNLOADING,
-                            TorrentStatus.COMPLETED):
-                for te in db.execute(select(Episode.number).join(
-                        TorrentEpisode, TorrentEpisode.episode_id == Episode.id)
-                        .where(TorrentEpisode.torrent_id == t.id,
-                               Episode.number.is_not(None))).scalars():
-                    in_flight_eps.add(te)
-    # 缺集(bangumi 编号):官方总集数未知时也按可证明已播/已发布的范围检查。
-    missing: list = []
-    expected = _expected_episode_numbers(db, b)
-    if expected:
-        have = {n for n in db.execute(
-            select(Episode.number).join(VideoFile, VideoFile.episode_id == Episode.id)
-            .where(Episode.bangumi_id == b.id, Episode.type == EpisodeType.REGULAR,
-                   VideoFile.is_active.is_(True), Episode.number.is_not(None))
-            .distinct()).scalars()}
-        missing = [n for n in expected if float(n) not in have]
-    scanning = bool(auto_best.state.get("running")) and (
-        auto_best.state.get("current") == b.title or auto_best.state.get("total", 0) > 1)
+    in_flight_eps = auto_best._reserved_episodes(db, b.id, False)
+    scanning = auto_best.state.get("running") and auto_best.state.get("current_id") == b.id
     next_run = None
     try:
         from app import scheduler as scheduler_module
@@ -1034,14 +1120,24 @@ def auto_status(bangumi_id: int, db: Session = Depends(get_db)):
         "last_scan_at": b.auto_scan_at.isoformat() + "Z" if b.auto_scan_at else None,
         "last_activity_at": last_activity.isoformat() + "Z" if last_activity else None,
         "next_run_at": next_run,
-        "last_result": b.auto_scan_result,
+        "last_result": _history_result(b.auto_scan_result),
         "pending_review": pending_review,
         "pending_review_log_id": latest_review.id if pending_review else None,
         "torrents": counts,
         "missing": missing,
-        "in_flight": sorted(int(n) if float(n).is_integer() else n
-                            for n in in_flight_eps if float(n) in {float(m) for m in missing}),
+        "in_flight": sorted(in_flight_eps.intersection(missing)),
     }
+
+
+def _history_result(stored):
+    if not stored:
+        return stored
+    result = dict(stored)
+    if "phase" not in result and result.get("note") == "已是最佳,无需下载":
+        result["legacy_note"] = result["note"]
+        result["reason"] = "legacy_combined"
+        result["note"] = "旧扫描将先行与正式合计，记录为无需下载"
+    return result
 
 
 @router.get("/{bangumi_id}/auto-history")
@@ -1055,7 +1151,7 @@ def auto_history(bangumi_id: int, limit: int = 20, db: Session = Depends(get_db)
         .limit(max(1, min(limit, 100)))).scalars().all()
     out = []
     for row in rows:
-        result = dict(row.result_json or {})
+        result = _history_result(row.result_json) or {}
         proposals = result.pop("proposals", [])
         out.append({
             "id": row.id, "mode": row.mode, "trigger": row.trigger,
@@ -1085,12 +1181,29 @@ def approve_auto_review(bangumi_id: int, log_id: int, db: Session = Depends(get_
         raise HTTPException(409, "这条扫描记录没有待确认候选")
     if row.approved_at:
         raise HTTPException(409, "这条扫描记录已经处理")
-    sub = auto_best._auto_sub(db, b)
-    submitted = sum(1 for candidate in proposals
-                    if auto_best._submit_candidate(db, sub, candidate))
+    # 建议可能早于首播、另一下载任务或手动入库；确认时仍以当前阶段和实盘为准。
+    preview = auto_best.before_official_air(b.air_date)
+    ranks = auto_best._current_ranks(db, b.id, preview)
+    reserved = auto_best._reserved_episodes(db, b.id, preview)
+    eligible = []
+    for candidate in proposals:
+        if auto_best._candidate_preview(candidate, b) != preview:
+            continue
+        eps = set(candidate.get("episodes") or [])
+        necessary = {ep for ep in eps if ep not in reserved and (
+            ep not in ranks or (settings.auto_dl_prefer_bd and candidate.get("source") == "BD" and ranks[ep] > 0))}
+        if necessary and len(eps - necessary) <= len(necessary):
+            eligible.append(candidate)
+            reserved.update(eps)
+    submitted = 0
+    if eligible:
+        sub = auto_best._auto_sub(db, b)
+        submitted = sum(1 for c in eligible if auto_best._submit_candidate(db, sub, c))
     row.approved_at = datetime.now(timezone.utc)
     result.update(submitted=submitted, pending=0,
-                  note=f"已确认并提交 {submitted} 个种子")
+                  reason="approved" if submitted else "not_accepted" if eligible else "no_longer_needed",
+                  note=(f"已确认并提交 {submitted} 个种子" if submitted else
+                        "所选种子提交失败或已处理" if eligible else "当前阶段或覆盖已变化，建议无需提交"))
     result.pop("proposals", None)
     row.result_json = result
     b.auto_scan_result = {k: v for k, v in result.items() if k != "proposals"}
@@ -1111,12 +1224,12 @@ def resource_strategy(bangumi_id: int, db: Session = Depends(get_db)):
     real_subs = db.execute(select(Subscription).where(
         Subscription.bangumi_id == b.id,
         Subscription.mikan_subgroup_id.notin_(("local", "auto")))).scalars().all()
+    coverage = _resource_coverage(db, b, include_cleanup=True, verify_files=True)
     return {
         "bangumi_id": b.id,
-        "coverage": _resource_coverage(
-            db, b, include_cleanup=True, verify_files=True),
+        "coverage": coverage,
         "subscriptions": [_sub_out(s) for s in real_subs],
-        "auto": auto_status(b.id, db),
+        "auto": _auto_status(db, b, coverage["missing"]),
         "policy": {
             "owned": bool(b.bd_owned),
             "stop_automatic": bool(b.auto_download_disabled),
@@ -1220,10 +1333,17 @@ def mark_phase(bangumi_id: int, payload: dict, db: Session = Depends(get_db)):
     rows = db.execute(select(Torrent).where(
         Torrent.subscription_id.in_(sub_ids))).scalars().all()
     n = 0
+    affected = set()
     for t in rows:
         if bool(t.is_preview) != is_prev:
+            affected.update(f.episode_id for f in t.files if f.episode_id)
             t.is_preview = is_prev
             n += 1
+    if affected:
+        from app.services.postprocess import _apply_version_switch
+        db.flush()
+        for episode_id in affected:
+            _apply_version_switch(db, episode_id)
     fixed_airing = False
     if is_prev and before_official_air(b.air_date) and b.airing_status == AiringStatus.FINISHED:
         b.airing_status = AiringStatus.AIRING   # 先行集齐误判的完结 → 纠回

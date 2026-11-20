@@ -1,7 +1,17 @@
 """Pydantic 请求/响应模型(P1 最小集)。"""
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+SubtitleLanguage = Literal["简中", "繁中", "不限"]
+
+
+class SubscriptionReleaseFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resolution: str = Field(min_length=1, max_length=32)
+    subtitle_language: SubtitleLanguage
 
 
 class SubscriptionCreate(BaseModel):
@@ -11,6 +21,7 @@ class SubscriptionCreate(BaseModel):
     subgroup_name: str | None = None
     include_keywords: list[str] = []
     exclude_keywords: list[str] = []
+    release_filter: SubscriptionReleaseFilter | None = None
     pinned_guids: list[str] = []        # 手动勾选:强制下载(优先于规则)
     blocked_guids: list[str] = []       # 手动勾选:强制排除
     exclude_batch: bool | None = None   # None → 按连载状态推导(P1 默认 True)
@@ -27,6 +38,7 @@ class SubscriptionOut(BaseModel):
     subgroup_name: str | None
     include_keywords: list
     exclude_keywords: list
+    release_filter: SubscriptionReleaseFilter | None = None
     pinned_guids: list = []
     blocked_guids: list = []
     bangumi_eps_total: int | None = None

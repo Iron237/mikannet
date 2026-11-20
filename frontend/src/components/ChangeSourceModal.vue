@@ -84,7 +84,9 @@ onMounted(load)
                      :include="(sub.include_keywords || []).join(' ')"
                      :exclude="(sub.exclude_keywords || []).join(' ')"
                      :exclude-batch="sub.exclude_batch"
-                     :eps-total="bangumi.eps_total || 0"
+                     :release-filter="sub.release_filter"
+                     :episode-offset="sub.episode_offset ?? null"
+                     :editable="false"
                      @stats="preview = $event" />
         <div class="row foot">
           <span class="muted">切换会立即检查新来源,不会删除旧任务或文件。</span>
