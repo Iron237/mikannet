@@ -7,6 +7,7 @@
 {"fields": {}, "required": [], "tool": "bd_scan_status"}
 {"fields": {"prerelease": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}}, "required": [], "tool": "check_update"}
 {"fields": {"body": {"additionalProperties": false, "properties": {"backfill": {"default": true, "type": "boolean"}, "bangumi_title": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "blocked_guids": {"default": [], "items": {"type": "string"}, "type": "array"}, "exclude_batch": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}, "exclude_keywords": {"default": [], "items": {"type": "string"}, "type": "array"}, "include_keywords": {"default": [], "items": {"type": "string"}, "type": "array"}, "mikan_bangumi_id": {"type": "integer"}, "mikan_subgroup_id": {"type": "string"}, "pinned_guids": {"default": [], "items": {"type": "string"}, "type": "array"}, "save_path": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "subgroup_name": {"anyOf": [{"type": "string"}, {"type": "null"}]}}, "required": ["mikan_bangumi_id", "mikan_subgroup_id"], "type": "object"}}, "required": ["body"], "tool": "create_subscription"}
+{"fields": {"after_id": {"default": 0, "minimum": 0, "type": "integer"}, "bangumi_id": {"type": "integer"}, "limit": {"default": 50, "maximum": 100, "minimum": 1, "type": "integer"}}, "required": ["bangumi_id"], "tool": "danmaku_inventory"}
 {"fields": {}, "required": [], "tool": "discover_calendar"}
 {"fields": {"bangumi_id": {"type": "integer"}, "phase": {"anyOf": [{"type": "string"}, {"type": "null"}]}}, "required": ["bangumi_id"], "tool": "get_anime"}
 {"fields": {"release_id": {"type": "integer"}}, "required": ["release_id"], "tool": "get_bd_release"}
@@ -21,6 +22,7 @@
 {"fields": {"file_id": {"type": "integer"}}, "required": ["file_id"], "tool": "match_danmaku"}
 {"fields": {"task_id": {"type": "integer"}}, "required": ["task_id"], "tool": "pause_download"}
 {"fields": {"sub_id": {"type": "integer"}}, "required": ["sub_id"], "tool": "poll_subscription"}
+{"fields": {"body": {"additionalProperties": false, "properties": {"picks": {"items": {"properties": {"id": {"maximum": 9.223372036854776e+18, "minimum": 0.0, "type": "integer"}, "shift": {"default": 0, "maximum": 86400.0, "minimum": -86400.0, "type": "number"}, "source": {"enum": ["dandan_local", "dandan_combined", "bilibili", "bahamut", "local"], "type": "string"}}, "required": ["source", "id"], "type": "object"}, "maxItems": 5, "minItems": 1, "type": "array"}}, "required": ["picks"], "type": "object"}, "file_id": {"type": "integer"}}, "required": ["file_id", "body"], "tool": "preview_danmaku_selection"}
 {"fields": {"bangumi_id": {"type": "integer"}, "exclude": {"default": "", "type": "string"}, "exclude_batch": {"default": false, "type": "boolean"}, "include": {"default": "", "type": "string"}, "subgroup_id": {"type": "string"}}, "required": ["bangumi_id", "subgroup_id"], "tool": "preview_subscription"}
 {"fields": {"mikan_bangumi_id": {"type": "integer"}}, "required": ["mikan_bangumi_id"], "tool": "recommend_subgroups"}
 {"fields": {"bangumi_id": {"type": "integer"}}, "required": ["bangumi_id"], "tool": "refresh_metadata"}
@@ -32,6 +34,7 @@
 {"fields": {"task_id": {"type": "integer"}}, "required": ["task_id"], "tool": "resume_download"}
 {"fields": {"task_id": {"type": "integer"}}, "required": ["task_id"], "tool": "retry_postprocess"}
 {"fields": {"body": {"additionalProperties": false, "properties": {"episode_id": {"exclusiveMinimum": 0.0, "maximum": 9.223372036854776e+18, "type": "integer"}, "shift": {"default": 0, "type": "number"}}, "required": ["episode_id"], "type": "object"}, "file_id": {"type": "integer"}}, "required": ["file_id", "body"], "tool": "save_danmaku"}
+{"fields": {"body": {"additionalProperties": false, "properties": {"picks": {"items": {"properties": {"id": {"maximum": 9.223372036854776e+18, "minimum": 0.0, "type": "integer"}, "shift": {"default": 0, "maximum": 86400.0, "minimum": -86400.0, "type": "number"}, "source": {"enum": ["dandan_local", "dandan_combined", "bilibili", "bahamut", "local"], "type": "string"}}, "required": ["source", "id"], "type": "object"}, "maxItems": 5, "minItems": 1, "type": "array"}}, "required": ["picks"], "type": "object"}, "file_id": {"type": "integer"}}, "required": ["file_id", "body"], "tool": "save_danmaku_selection"}
 {"fields": {"bangumi_id": {"type": "integer"}, "body": {"additionalProperties": false, "minProperties": 1, "properties": {"mode": {"enum": ["review", "fill_only", "fill_upgrade"]}}, "required": ["mode"], "type": "object"}}, "required": ["bangumi_id", "body"], "tool": "scan_anime"}
 {"fields": {}, "required": [], "tool": "scan_bd"}
 {"fields": {"bangumi_id": {"type": "integer"}, "limit": {"default": 20, "type": "integer"}}, "required": ["bangumi_id"], "tool": "scan_history"}
@@ -39,6 +42,7 @@
 {"fields": {}, "required": [], "tool": "scan_status"}
 {"fields": {"keyword": {"type": "string"}}, "required": ["keyword"], "tool": "search_anime"}
 {"fields": {"anime": {"maxLength": 160, "minLength": 2, "type": "string"}, "episode": {"default": "", "pattern": "^(?:[CSO]?[1-9][0-9]{0,4})?$", "type": "string"}, "file_id": {"type": "integer"}}, "required": ["file_id", "anime"], "tool": "search_danmaku"}
+{"fields": {"anime": {"default": "", "maxLength": 160, "type": "string"}, "episode": {"default": "", "pattern": "^(?:[CSO]?[1-9][0-9]{0,4})?$", "type": "string"}, "file_id": {"type": "integer"}, "reference": {"default": "", "maxLength": 300, "type": "string"}}, "required": ["file_id"], "tool": "search_danmaku_sources"}
 {"fields": {"bangumi_id": {"anyOf": [{"type": "integer"}, {"type": "null"}]}, "keyword": {"default": "", "type": "string"}, "source": {"type": "string"}}, "required": ["source"], "tool": "search_releases"}
 {"fields": {"body": {"additionalProperties": false, "minProperties": 1, "properties": {"auto_dl_interval_min": {"minimum": 0, "type": "integer"}, "auto_dl_prefer_bd": {"type": "boolean"}, "auto_dl_resolution": {"enum": ["720p", "1080p", "2160p"]}, "auto_dl_sub_lang": {"enum": ["简中", "繁中", "不限"]}, "danmaku_auto_download": {"type": "boolean"}, "poll_interval_min": {"minimum": 1, "type": "integer"}}, "required": [], "type": "object"}}, "required": ["body"], "tool": "set_preferences"}
 {"fields": {}, "required": [], "tool": "system_health"}

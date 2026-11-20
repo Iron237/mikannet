@@ -11,6 +11,7 @@ import SubscribeWizard from '../components/SubscribeWizard.vue'
 import EditSubscriptionModal from '../components/EditSubscriptionModal.vue'
 import ChangeSourceModal from '../components/ChangeSourceModal.vue'
 import ResourceStrategyCard from '../components/ResourceStrategyCard.vue'
+import DanmakuInventory from '../components/DanmakuInventory.vue'
 import DanmakuDialog from '../components/DanmakuDialog.vue'
 import MediaPlayerModal from '../components/MediaPlayerModal.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
@@ -35,6 +36,7 @@ const anidbBusy = ref(false)
 let mounted = true
 const resourceCard = ref(null)
 // 文件管理
+const inventory = ref(null)
 const opMsg = ref('')
 const fileBusy = ref(0)          // 正在操作的文件 id
 const fileEdit = ref(null)       // 正在归位编辑的文件 id
@@ -452,6 +454,7 @@ onUnmounted(() => { mounted = false })
         先行版(抢先/先行配信):单独归档在「先行版」目录,与正式版互不覆盖。
       </p>
       <p v-if="reorgMsg" class="muted" style="font-size: 12px; margin-bottom: 10px;">{{ reorgMsg }}</p>
+      <DanmakuInventory ref="inventory" :key="b.id" :bangumi-id="b.id" @select="file => danmaku = { file }" />
       <p v-if="opMsg" class="op-msg">{{ opMsg }}</p>
       <div v-if="!b.episodes.length" class="muted">还没有剧集记录</div>
       <div v-for="ep in b.episodes" :key="(ep.type) + '-' + (ep.id ?? ep.number)" class="card ep-row"
@@ -564,7 +567,7 @@ onUnmounted(() => { mounted = false })
                     @close="importReleases = null" @done="onImported" />
 
     <DanmakuDialog v-if="danmaku && b" :file="danmaku.file" :title="b.title" :number="danmaku.number"
-                   @close="danmaku = null" />
+                   @saved="id => inventory?.markSaved(id)" @close="danmaku = null" />
     <MediaPlayerModal :file="playerFile" @close="playerFile = null" />
     <FileBrowserModal :open="browserOpen" :initial-path="browserPath"
                       @close="browserOpen = false" />

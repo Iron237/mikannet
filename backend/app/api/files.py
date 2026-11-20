@@ -17,9 +17,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.clients import dandanplay
-from app.services import danmaku
+from app.services import danmaku, episode_danmaku
 from app.database import get_db
-from app.models import Episode, EpisodeType, Torrent, VideoFile
+from app.models import Episode, EpisodeType, Subscription, Torrent, VideoFile
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -106,6 +106,73 @@ def save_danmaku(file_id: int, selection: DanmakuSelection, browser: bool = Fals
 def auto_danmaku(file_id: int, db: Session = Depends(get_db)):
     vf, video = _video_file(file_id, db)
     return danmaku.fetch_available(video, vf.original_name)
+
+
+@router.get("/{file_id}/danmaku/sources")
+def danmaku_sources(file_id: int, anime: str = Query("", max_length=160),
+                   episode: str = Query("", pattern=r"^(?:[CSO]?[1-9][0-9]{0,4})?$"),
+                   reference: str = Query("", max_length=300), db: Session = Depends(get_db)):
+    vf, video = _video_file(file_id, db)
+    sub = vf.torrent.subscription
+    show = sub.bangumi
+    ep = db.get(Episode, vf.episode_id) if vf.episode_id else None
+    numbers = []
+    if ep and ep.type == EpisodeType.REGULAR and ep.number and float(ep.number).is_integer():
+        absolute = int(ep.number)
+        for number in (absolute - (show.ep_start or 1) + 1, absolute, absolute + (sub.episode_offset or 0)):
+            if number > 0 and str(number) not in numbers:
+                numbers.append(str(number))
+    result = episode_danmaku.search(video, vf.original_name, anime.strip() or show.title, [episode] if episode else numbers,
+                                    show.season_number, reference.strip(), not anime and not episode,
+                                    local_numbers=numbers)
+    result["existing_url"] = _existing_xml(video) if result["existing"] else None
+    return result
+
+
+@router.post("/{file_id}/danmaku/preview-selection")
+def preview_selection(file_id: int, selection: episode_danmaku.Selection, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    _, report = episode_danmaku.assemble(video, selection)
+    return report
+
+
+@router.post("/{file_id}/danmaku/save-selection")
+def save_selection(file_id: int, selection: episode_danmaku.Selection,
+                   browser: bool = False, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    if not browser and _existing_xml(video):
+        raise HTTPException(409, "已有同名 XML，请使用浏览器导出")
+    before = video.stat()
+    entries, report = episode_danmaku.assemble(video, selection)
+    if any(s["status"] != "ok" for s in report["sources"]) or not entries:
+        raise HTTPException(409, {"message": "选中的来源不可用或没有可导出的弹幕，请预览后调整来源", **report})
+    after = video.stat()
+    if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+        raise HTTPException(409, "视频已变更，请重新搜索")
+    data = episode_danmaku.export(entries)
+    target = video.with_suffix(".xml")
+    if browser:
+        return Response(data, media_type="application/xml", headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(target.name, safe="")})
+    danmaku.publish(target, data)
+    return {**report, "existing": _existing_xml(video)}
+
+
+@router.get("/danmaku/inventory/{bangumi_id}")
+def danmaku_inventory(bangumi_id: int, after_id: int = Query(0, ge=0),
+                      limit: int = Query(50, ge=1, le=100), db: Session = Depends(get_db)):
+    rows = db.scalars(select(VideoFile).join(Torrent).join(Subscription)
+                      .where(Subscription.bangumi_id == bangumi_id, VideoFile.is_active,
+                             VideoFile.id > after_id).order_by(VideoFile.id).limit(limit + 1)).all()
+    items = []
+    for file in rows[:limit]:
+        try:
+            _, video = _video_file(file.id, db)
+            status = "existing" if _existing_xml(video) else "missing"
+        except (HTTPException, OSError):
+            status = "unavailable"
+        items.append({"file_id": file.id, "name": Path(file.relative_path).name, "status": status})
+    return {"items": items, "next_after_id": rows[limit-1].id if len(rows) > limit else None}
 
 
 @router.get("/unassigned")

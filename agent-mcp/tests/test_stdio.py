@@ -16,7 +16,10 @@ from app.api import subscriptions
 from app.clients.mikan import mikan_client
 from app.database import Base, get_db
 from app.main import app
-from app.models import Bangumi
+from app.models import Bangumi, Episode, Torrent, Subscription, VideoFile
+from app.clients import episode_danmaku as platforms, dandanplay
+from app.services import episode_danmaku
+from app.config import settings
 from mikannet_mcp.catalog import TOOLS
 
 
@@ -30,15 +33,46 @@ async def agent(url, *options):
 
 
 @pytest.fixture
-def upstream(tmp_path, monkeypatch):
+def database(tmp_path):
     engine = create_engine("sqlite:///" + (tmp_path / "test.db").as_posix())
     Base.metadata.create_all(engine)
     factory = sessionmaker(engine)
     with factory.begin() as db:
         db.add(Bangumi(mikan_bangumi_id=99, title="Fixture"))
 
+    yield factory
+    engine.dispose()
+
+
+@pytest.fixture
+def sample_video(database, tmp_path, monkeypatch):
+    video = tmp_path / "sample.mkv"
+    video.touch()
+    monkeypatch.setattr(settings, "download_root_local", tmp_path)
+    monkeypatch.setattr(dandanplay, "configured", lambda: False)
+    monkeypatch.setattr(episode_danmaku, "video_duration", lambda *args: 60)
+    monkeypatch.setattr(platforms, "bili_catalog", lambda *args: [
+        platforms.candidate("bilibili", 779775, "Fixture", "第 1 集", "1")])
+    monkeypatch.setattr(platforms, "baha_catalog", lambda *args: [])
+    monkeypatch.setattr(platforms, "platform_comments", lambda *args: b'<i><d p="2,1,25,0,0,0,0,0">sample</d></i>')
+    with database.begin() as db:
+        b = db.get(Bangumi, 1)
+        sub = Subscription(bangumi_id=b.id, mikan_subgroup_id="fixture", save_path="fixture", enabled=False)
+        ep = Episode(bangumi_id=b.id, number=1)
+        db.add_all([sub, ep])
+        db.flush()
+        torrent = Torrent(subscription_id=sub.id, guid="test:fixture", title_raw="sample", torrent_url="")
+        db.add(torrent)
+        db.flush()
+        db.add(VideoFile(torrent_id=torrent.id, episode_id=ep.id, relative_path=video.name))
+
+    return video
+
+
+@pytest.fixture
+def upstream(database, monkeypatch):
     def test_db():
-        with factory() as db:
+        with database() as db:
             yield db
 
     monkeypatch.setitem(app.dependency_overrides, get_db, test_db)
@@ -60,7 +94,6 @@ def upstream(tmp_path, monkeypatch):
         finally:
             server.should_exit = True
             thread.join(10)
-            engine.dispose()
 
 
 def test_stdio_management_and_read_only(upstream):
@@ -90,5 +123,30 @@ def test_stdio_management_and_read_only(upstream):
             result = await session.call_tool("get_preferences", {})
             assert "danmaku_auto_download" in result.structuredContent["data"]
             assert "qb_password" not in result.structuredContent["data"]
+
+    asyncio.run(run())
+
+
+def test_multisource_workflow(upstream, sample_video):
+    async def run():
+        search = {"file_id": 1}
+        pick = {**search, "body": {"picks": [{"source": "bilibili", "id": 779775, "shift": -0.5}]}}
+        async with agent(upstream, "--read-only") as session:
+            inventory = await session.call_tool("danmaku_inventory", {"bangumi_id": 1})
+            assert inventory.structuredContent["data"]["items"][0]["status"] == "missing"
+            result = await session.call_tool("search_danmaku_sources", search)
+            assert result.structuredContent["data"]["sources"]["dandan_local"]["status"] == "unconfigured"
+            assert result.structuredContent["data"]["choices"][0]["id"] == 779775
+            preview = await session.call_tool("preview_danmaku_selection", pick)
+            assert preview.structuredContent["data"]["sample"] == [{"time": 1.5, "text": "sample"}]
+            assert (await session.call_tool("save_danmaku_selection", pick)).isError
+            assert not sample_video.with_suffix(".xml").exists()
+        async with agent(upstream) as session:
+            saved = await session.call_tool("save_danmaku_selection", pick)
+            assert saved.structuredContent["data"]["count"] == 1
+            assert b"1.500,1,25" in sample_video.with_suffix(".xml").read_bytes()
+            assert (await session.call_tool("save_danmaku_selection", pick)).isError
+            inventory = await session.call_tool("danmaku_inventory", {"bangumi_id": 1})
+            assert inventory.structuredContent["data"]["items"][0]["status"] == "existing"
 
     asyncio.run(run())

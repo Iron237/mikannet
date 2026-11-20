@@ -38,6 +38,9 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 | 处理下载异常 | `list_downloads` 分别传 `status: "download_error"` 或 `"submit_failed"`，核对任务后使用 `resume_download` 或 `retry_postprocess`。删除操作的 `delete_files=true` 会影响物理文件。 |
 | 查缺和补番 | 从 `list_library` 取本地番剧 ID，调用 `resource_strategy`；`scan_anime` 传 `body: {"mode":"review"}` 生成候选，再用 `scan_status`、`scan_history` 查看结果，`approve_scan` 批准后提交。 |
 | 单集弹幕 | `get_anime` 指定 `section: "episodes"`，从 `files[].id` 取视频 ID；调用 `auto_danmaku`。需人工选集时改用 `match_danmaku` 或 `search_danmaku`，确认后用 `save_danmaku`。凭据在 Web 设置里配置。 |
+| 多来源弹幕 | 用 `search_danmaku_sources` 传入 `file_id`，可选 `anime`、`episode` 和 B 站或动画疯原始分集页 `reference`。按 `target` 核对 `choices` 中的平台、集号、版本和时长（秒）。候选的 `warnings` 列出季号、集号或时长不一致，`duration_delta` 为来源时长减本地时长（秒），缺少时长时返回 null。`sources` 给出各平台目录状态。 |
+| 预览与保存 | `preview_danmaku_selection` 与 `save_danmaku_selection` 共用参数，如 `{"file_id":7,"body":{"picks":[{"source":"bilibili","id":779775,"shift":1.5}]}}`。ID 使用搜索返回的分集 ID，本地为 0。按来源返回条数和状态，负时间丢弃。先确认预览，再保存同名 XML。选中来源失败或文件已存在时保存返回 409。综合版与其他网络来源互斥。预览可在只读模式调用。 |
+| 合集检查 | `danmaku_inventory` 传入本地 `bangumi_id`，按 `next_after_id` 作为下次 `after_id` 分页。仅对 `missing` 的视频发起逐集搜索。`unavailable` 表示视频或同名路径异常。 |
 | 管理偏好 | `get_preferences` 查看生效值，之后用 `set_preferences` 提交部分字段，如 `{"body":{"danmaku_auto_download":true}}`。 |
 
 调用 `tools/list` 可读到本实例支持的完整工具及输入 schema。路径、查询参数放在工具输入顶层，JSON 请求体放在 `body`。详情页使用本地 `bangumi_id`，蜜柑搜索结果使用 `mikan_bangumi_id`。

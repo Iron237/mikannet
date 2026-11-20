@@ -46,6 +46,11 @@ def _cn_to_int(s: str) -> int:
 
 def detect_season(title: str | None) -> int:
     """从标题猜续作季号:第二季/2nd Season/Season 3/Ⅱ/Ⅲ…;猜不到返回 1。"""
+    return explicit_season(title) or 1
+
+
+def explicit_season(title: str | None) -> int | None:
+    """仅返回标题中明确标出的季号。"""
     t = title or ""
     if m := re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*[季期部]", t):
         return _cn_to_int(m.group(1))
@@ -57,7 +62,7 @@ def detect_season(title: str | None) -> int:
         return 3
     if re.search(r"Ⅱ|\bII\b", t):
         return 2
-    return 1
+    return None
 
 
 def _epfmt(n: float | None) -> str:

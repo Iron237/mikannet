@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     proxy_url: str = "http://127.0.0.1:10808"
     # 走代理的服务名单;qB 等本地服务永远直连
     proxy_services: set[str] = {"mikan", "bgmtv", "tmdb", "telegram", "nyaa", "dmhy", "anidb",
-                                "github"}
+                                "github", "bahamut"}
 
     # Mikan(域名可配,镜像切换)
     mikan_base_url: str = "https://mikanani.me"

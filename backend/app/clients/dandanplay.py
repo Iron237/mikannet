@@ -81,16 +81,16 @@ def search(anime: str, episode: str) -> list[dict]:
 _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
-def download(episode_id: int, shift: float) -> tuple[bytes, int]:
+def download(episode_id: int, shift: float, *, related: bool = True) -> tuple[bytes, int]:
     if not configured():
         raise HTTPException(409, "请先在设置中填写弹弹play应用凭据")
     # 保存到库和随后从浏览器下载可以共用同一版 XML。
-    return _download_xml(episode_id, shift, settings.dandanplay_app_id, int(time.time()) // 21600)
+    return _download_xml(episode_id, shift, settings.dandanplay_app_id, int(time.time()) // 21600, related)
 
 
 @lru_cache(maxsize=8)
-def _download_xml(episode_id: int, shift: float, app_id: str, cache_period: int) -> tuple[bytes, int]:
-    data = _request("GET", f"/api/v2/comment/{episode_id}", params={"withRelated": "true"})
+def _download_xml(episode_id: int, shift: float, app_id: str, cache_period: int, related: bool = True) -> tuple[bytes, int]:
+    data = _request("GET", f"/api/v2/comment/{episode_id}", params={"withRelated": str(related).lower()})
     root = ET.Element("i")
     ET.SubElement(root, "chatid").text = str(episode_id)
     count = 0

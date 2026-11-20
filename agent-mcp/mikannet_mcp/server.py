@@ -32,7 +32,7 @@ def input_schema(name, operation, spec, document):
     required = []
     for param in spec.get("parameters", []):
         key = param["name"]
-        if name == "save_danmaku" and key == "browser":
+        if name in {"save_danmaku", "save_danmaku_selection"} and key == "browser":
             continue  # Agents receive the saved XML reference; browser=true returns binary.
         if param["in"] not in ("path", "query"):
             raise ValueError(f"Unsupported parameter location on {name}")
@@ -47,7 +47,7 @@ def input_schema(name, operation, spec, document):
             fields["body"] = {**fields["body"], "additionalProperties": False}
         if name == "scan_anime" or request.get("required"):
             required.append("body")
-    if operation.method == "GET":
+    if operation.method == "GET" and name != "danmaku_inventory":
         fields.update({
             "page_size": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20,
                           "description": "每个顶层列表最多返回的条数。"},
@@ -92,11 +92,12 @@ def create_server(client, document, read_only):
     available = {}
     for name, operation in TOOLS.items():
         spec = document["paths"].get(operation.path, {}).get(operation.method.lower())
-        if spec is None or (read_only and operation.method != "GET"):
+        reads = operation.method == "GET" or name == "preview_danmaku_selection"
+        if spec is None or (read_only and not reads):
             continue
         available[name] = types.Tool(name=name, description=operation.description,
             inputSchema=input_schema(name, operation, spec, document),
-            annotations=types.ToolAnnotations(readOnlyHint=operation.method == "GET"))
+            annotations=types.ToolAnnotations(readOnlyHint=reads))
 
     @server.list_tools()
     async def list_tools():
@@ -130,7 +131,7 @@ def create_server(client, document, read_only):
         data = response.json()
         if name == "get_preferences":
             data = {key: data[key]["value"] for key in PREFERENCES if key in data}
-        result = page(data, arguments) if op.method == "GET" else {"data": clean(data)}
+        result = page(data, arguments) if op.method == "GET" and name != "danmaku_inventory" else {"data": clean(data)}
         return {"status": response.status_code, **result}
 
     return server
