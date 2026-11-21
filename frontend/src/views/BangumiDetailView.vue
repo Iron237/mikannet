@@ -15,7 +15,7 @@ import ResourceStrategyCard from '../components/ResourceStrategyCard.vue'
 import DanmakuInventory from '../components/DanmakuInventory.vue'
 import DanmakuDialog from '../components/DanmakuDialog.vue'
 import MobilePlaybackDialog from '../components/MobilePlaybackDialog.vue'
-import { mobilePlatform, mobilePlayerLink } from '../mobilePlayer'
+import { mobilePlatform, mobilePlayerLink, preferredMobilePlayer } from '../mobilePlayer'
 import MediaPlayerModal from '../components/MediaPlayerModal.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
 
@@ -54,8 +54,9 @@ function playFile(file, number = null) {
   if (!file?.stream_url) return
   playerFile.value = null
   mobileFile.value = { file, number }
-  if (file.mobile_playback?.ass_url) {
-    const url = mobilePlayerLink(platform, file.mobile_playback)
+  const player = preferredMobilePlayer(platform)
+  if (player && player !== 'nipaplay' && file.mobile_playback?.ass_url) {
+    const url = mobilePlayerLink(platform, file.mobile_playback, player)
     if (url) window.location.assign(url)
   }
 }

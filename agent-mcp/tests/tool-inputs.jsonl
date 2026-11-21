@@ -20,6 +20,8 @@
 {"fields": {}, "required": [], "tool": "list_bd_releases"}
 {"fields": {"status": {"anyOf": [{"enum": ["pending", "downloading", "submit_failed", "download_error", "completed", "archived", "skipped"], "type": "string"}, {"type": "null"}]}}, "required": [], "tool": "list_downloads"}
 {"fields": {"kind": {"anyOf": [{"enum": ["tv", "web", "movie", "ova"], "type": "string"}, {"type": "null"}]}, "quarter": {"anyOf": [{"maximum": 4, "minimum": 1, "type": "integer"}, {"type": "null"}]}, "unknown_date": {"default": false, "type": "boolean"}, "verify_files": {"default": true, "type": "boolean"}, "year": {"anyOf": [{"maximum": 9999, "minimum": 1, "type": "integer"}, {"type": "null"}]}}, "required": [], "tool": "list_library"}
+{"fields": {"anime_id": {"type": "integer"}}, "required": ["anime_id"], "tool": "list_player_episodes"}
+{"fields": {}, "required": [], "tool": "list_player_library"}
 {"fields": {"include_internal": {"default": false, "type": "boolean"}}, "required": [], "tool": "list_subscriptions"}
 {"fields": {"file_id": {"type": "integer"}}, "required": ["file_id"], "tool": "match_danmaku"}
 {"fields": {"task_id": {"type": "integer"}}, "required": ["task_id"], "tool": "pause_download"}

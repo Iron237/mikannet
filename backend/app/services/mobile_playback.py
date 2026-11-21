@@ -178,8 +178,6 @@ def hls_playlist(video: Path) -> str:
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
              f"#EXT-X-TARGETDURATION:{_SEGMENT_SECONDS}", "#EXT-X-MEDIA-SEQUENCE:0"]
     for index in range(math.ceil(seconds / _SEGMENT_SECONDS)):
-        if index:
-            lines.append("#EXT-X-DISCONTINUITY")  # Each TS muxer starts fresh continuity counters.
         length = min(_SEGMENT_SECONDS, seconds - index * _SEGMENT_SECONDS)
         lines.extend((f"#EXTINF:{length:.6f},", f"{index}.ts"))
     return "\n".join([*lines, "#EXT-X-ENDLIST", ""])
@@ -206,7 +204,7 @@ def _encode_segment(video, stamp, start, length):
                    "-vf", filters, "-filter_threads", "2", "-c:v", "libx264", "-preset", "ultrafast",
                    "-crf", "22", "-maxrate", "6M", "-bufsize", "6M", "-threads", "4",
                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-muxdelay", "0",
-                   "-output_ts_offset", str(start), "-f", "mpegts", "pipe:1"]
+                   "-mpegts_flags", "+initial_discontinuity", "-output_ts_offset", str(start), "-f", "mpegts", "pipe:1"]
         try:
             result = subprocess.run(command, cwd=directory, capture_output=True, timeout=30, check=True)
         except (OSError, subprocess.SubprocessError) as exc:
