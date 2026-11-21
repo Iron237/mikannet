@@ -122,7 +122,7 @@ onUnmounted(() => {
 .drawer-backdrop { display: none; }
 
 /* 手机端:侧边栏改为左侧滑出抽屉(点汉堡唤出),不再占用底部 → 页面无需左右滑动 */
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (max-height: 540px) and (max-width: 1024px) {
   .topbar {
     display: flex; align-items: center; gap: 12px;
     position: fixed; top: 0; left: 0; right: 0; height: 48px; z-index: 40;
@@ -130,7 +130,7 @@ onUnmounted(() => {
   }
   .hamburger {
     background: none; border: none; color: var(--text); cursor: pointer;
-    display: flex; align-items: center; padding: 4px; margin-left: -4px;
+    display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-left: -8px;
   }
   .topbar-logo { font-size: 16px; font-weight: 800; letter-spacing: .5px; }
 

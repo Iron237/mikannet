@@ -4,6 +4,11 @@ import { api } from '../api'
 import { workKinds } from '../classification'
 import Icon from '../components/Icon.vue'
 
+import { useCompactLayout } from '../useCompactLayout'
+
+const compact = useCompactLayout()
+const toolsOpen = ref(false)
+const showTools = computed(() => !compact.value || toolsOpen.value)
 const CACHE_KEY = 'mikannet_library_cache_v3'
 const FILTER_KEY = 'mikannet_library_filters_v1'
 function readSession(key) {
@@ -24,6 +29,9 @@ const keyword = ref(savedFilters?.keyword ?? '')
 const workKind = ref(savedFilters?.kind ?? '')
 const periodYear = ref(savedFilters?.year ?? '')
 const periodQuarter = ref(savedFilters?.quarter ?? '')
+
+const filterCount = computed(() => [filter.value !== 'all', srcFilter.value !== 'all',
+  Boolean(workKind.value), Boolean(periodYear.value), Boolean(periodQuarter.value)].filter(Boolean).length)
 
 watch([filter, srcFilter, keyword, workKind, periodYear, periodQuarter], () => {
   try {
@@ -276,31 +284,33 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" :class="{ compact }">
     <div class="row library-toolbar">
       <div class="page-title" style="margin: 0;">番剧库</div>
       <div class="spacer" />
+      <button v-if="compact" class="btn tools-toggle" :aria-expanded="toolsOpen"
+              @click="toolsOpen = !toolsOpen">{{ toolsOpen ? '收起筛选与管理' : '筛选与管理' }}{{ filterCount ? ' · ' + filterCount : '' }}</button>
       <div class="search-wrap">
         <Icon name="search" :size="15" class="search-ic" />
-        <input v-model="keyword" class="input search-box" placeholder="搜索标题 / 制作公司" />
+        <input v-model="keyword" class="input search-box" aria-label="搜索标题或制作公司" placeholder="搜索标题 / 制作公司" />
       </div>
-      <div class="filters">
+      <div v-show="showTools" class="filters status-filters">
         <button v-for="f in [['all','全部'],['airing','连载中'],['finished','已完结'],['updates','有更新']]" :key="f[0]"
                 class="btn sm" :class="{ primary: filter === f[0] }" @click="filter = f[0]">
           {{ f[1] }}
         </button>
       </div>
-      <button class="btn sm" :disabled="scan?.running" @click="startScan"
+      <button v-show="showTools" class="btn sm" :disabled="scan?.running" @click="startScan"
               title="扫描下载根目录,把已摆好的视频就地识别进库(不移动文件)">
         <Icon name="scan" :size="14" /> {{ scan?.running ? '扫描中…' : '扫描番剧库' }}
       </button>
-      <button class="btn sm" :class="{ primary: manageMode }" @click="toggleManage">
+      <button v-show="showTools || manageMode" class="btn sm" :class="{ primary: manageMode }" @click="toggleManage">
         <Icon :name="manageMode ? 'check' : 'edit'" :size="14" /> {{ manageMode ? '完成' : '管理' }}
       </button>
     </div>
 
     <!-- 第二行:片源筛选(BD 的已购/未购作为 BD 按钮的下拉子菜单)-->
-    <div class="row src-row">
+    <div v-show="showTools" class="row src-row">
       <div class="filters">
         <button class="btn sm" :class="{ primary: srcFilter === 'all' }" @click="srcFilter = 'all'">全部源</button>
         <div class="bd-filter" @mouseleave="bdMenuOpen = false">
@@ -318,7 +328,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <search class="period-nav" aria-label="按作品形态与放送时间筛选">
+    <search v-show="showTools" class="period-nav" aria-label="按作品形态与放送时间筛选">
       <div class="period-field">
         <label for="library-kind">作品形态</label>
         <select id="library-kind" v-model="workKind" class="input">
@@ -654,4 +664,11 @@ onUnmounted(() => {
   .title { font-size: 12.5px; }
   .studio { display: none; }
 }
+.compact .library-toolbar { gap: 8px; }
+.compact .library-toolbar .search-wrap { order: 0; width: 100%; }
+.compact .search-box { width: 100%; min-height: 44px; font-size: 1rem; }
+.compact .library-toolbar .btn, .compact .src-row .btn, .compact .bd-menu-item { min-height: 44px; }
+.compact .tools-toggle { color: var(--text-dim); }
+.compact .status-filters { flex-basis: 100%; }
+.compact :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

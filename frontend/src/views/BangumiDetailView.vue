@@ -14,6 +14,8 @@ import ChangeSourceModal from '../components/ChangeSourceModal.vue'
 import ResourceStrategyCard from '../components/ResourceStrategyCard.vue'
 import DanmakuInventory from '../components/DanmakuInventory.vue'
 import DanmakuDialog from '../components/DanmakuDialog.vue'
+import MobileWatchPanel from '../components/MobileWatchPanel.vue'
+import { useCompactLayout } from '../useCompactLayout'
 import MobilePlaybackDialog from '../components/MobilePlaybackDialog.vue'
 import { mobilePlatform, mobilePlayerLink, preferredMobilePlayer } from '../mobilePlayer'
 import MediaPlayerModal from '../components/MediaPlayerModal.vue'
@@ -47,6 +49,13 @@ const editForm = ref({ type: 'regular', number: '' })
 const delFile = ref(null)        // 待删文件
 const delFileDisk = ref(false)
 const playerFile = ref(null)
+const compact = useCompactLayout()
+const managing = ref(false)
+const managementOpened = ref(false)
+function openManagement() {
+  managing.value = true
+  managementOpened.value = true
+}
 const platform = mobilePlatform()
 const mobileFile = ref(null)
 function playFile(file, number = null) {
@@ -69,7 +78,8 @@ function mobileWebPlay() {
   mobileFile.value = null
 }
 function episodeFile(ep) {
-  return ep.files.find(f => f.preferred && f.stream_url) || ep.files.find(f => f.stream_url) || ep.files[0]
+  const available = ep.files.filter(f => f.stream_url && f.exists !== false)
+  return available.find(f => f.preferred) || available[0] || ep.files[0]
 }
 function savedDanmaku(id) {
   inventory.value?.markSaved(id)
@@ -140,7 +150,17 @@ async function load() {
 }
 
 // 先行 / 正式 分段切换:切阶段后重新拉取该阶段的剧集与文件
-function switchPhase(p) { if (p !== phase.value) { phase.value = p; load() } }
+async function switchPhase(p) {
+  if (p === phase.value) return
+  phase.value = p
+  try { await load() }
+  catch (error) {
+    if (phase.value === p) {
+      phase.value = b.value?.phase
+      loadError.value = error.message
+    }
+  }
+}
 
 const markingPhase = ref(false)
 async function markPhaseAll(target) {
@@ -323,6 +343,9 @@ async function syncAnidb() {
 }
 
 async function initialize() {
+  managing.value = false
+  managementOpened.value = false
+  mobileFile.value = null
   b.value = null
   phase.value = null
   series.value = []
@@ -330,10 +353,12 @@ async function initialize() {
   expanded.value = new Set()
   try {
     await load()
-    loadSeries()       // 系列导航条:不阻塞主内容
   } catch (e) { loadError.value = e.message }
 }
 
+watch(() => (!compact.value || managementOpened.value) && b.value?.id, id => {
+  if (id) loadSeries()
+})
 onMounted(initialize)
 watch(() => route.params.id, (id, oldId) => {
   if (oldId !== undefined && id !== oldId) initialize()
@@ -350,7 +375,16 @@ onUnmounted(() => { mounted = false })
     </div>
   </div>
   <div v-else-if="b">
-    <div class="hero" :style="b.backdrop ? { backgroundImage: `url(${b.backdrop})` } : {}">
+    <div v-if="compact" class="page watch-page">
+      <div class="watch-nav" role="group" aria-label="详情视图">
+        <button class="btn" :aria-pressed="!managing" @click="managing = false"><Icon name="play" :size="15" /> 观看</button>
+        <button class="btn" :aria-pressed="managing" @click="openManagement"><Icon name="settings" :size="15" /> 资料与管理</button>
+      </div>
+      <MobileWatchPanel v-show="!managing" :key="b.id + '-' + b.phase" :bangumi="b" :episode-file="episodeFile"
+                        :episode-title="epTitle" :switching="phase !== b.phase" @phase="switchPhase" @play="playFile" />
+    </div>
+    <template v-if="!compact || managementOpened">
+    <div v-show="!compact || managing" class="hero" :style="b.backdrop ? { backgroundImage: `url(${b.backdrop})` } : {}">
       <div class="hero-inner page">
         <img v-if="b.poster" :src="b.poster" :alt="b.title" class="hero-poster" />
         <div class="hero-info">
@@ -408,7 +442,7 @@ onUnmounted(() => { mounted = false })
       </div>
     </div>
 
-    <div class="page">
+    <div v-show="!compact || managing" class="page">
       <!-- 系列导航条(bgm.tv 系列链,按放送顺序):当前部高亮;已入库跳详情,未入库去订阅 -->
       <div v-if="series.length" class="series-bar">
         <span class="muted" style="font-size: 12.5px; flex-shrink: 0;">系列</span>
@@ -602,6 +636,7 @@ onUnmounted(() => { mounted = false })
       </template>
     </div>
 
+    </template>
     <SubscribeWizard v-if="showWizard"
                      :preset="{ mikan_bangumi_id: b.mikan_bangumi_id, title: b.title }"
                      @close="showWizard = false; load()" />
@@ -617,7 +652,7 @@ onUnmounted(() => { mounted = false })
 
     <DanmakuDialog v-if="danmaku && b" :file="danmaku.file" :title="b.title" :number="danmaku.number"
                    @saved="savedDanmaku" @close="danmaku = null" />
-    <MobilePlaybackDialog v-if="mobileFile" :key="mobileFile.file.id" :file="mobileFile.file" :platform="platform"
+    <MobilePlaybackDialog v-if="mobileFile" :key="mobileFile.file.id" :file="mobileFile.file" :platform="platform" :title="b.title" :number="mobileFile.number"
                           @ready="links => { if (mobileFile) mobileFile.file.mobile_playback = links }"
                           @select="selectMobileDanmaku" @web="mobileWebPlay" @close="mobileFile = null" />
     <MediaPlayerModal :file="playerFile" :platform="platform" @mobile="playFile(playerFile)" @close="playerFile = null" />
@@ -678,6 +713,11 @@ onUnmounted(() => { mounted = false })
 </template>
 
 <style scoped>
+.watch-page { padding: 12px 14px; max-width: 768px; }
+.watch-nav { display: flex; gap: 6px; margin-bottom: 10px; }
+.watch-nav .btn { border-color: transparent; background: transparent; min-height: 44px; }
+.watch-nav [aria-pressed="true"] { background: var(--bg-card); border-color: var(--border); color: var(--accent); }
+
 .hero { background-size: cover; background-position: center top; position: relative; }
 .hero::before {
   content: ''; position: absolute; inset: 0;
