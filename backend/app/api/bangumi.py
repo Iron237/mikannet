@@ -823,15 +823,6 @@ def calendar_refresh():
     return {"ok": True, **refresh_air_dates(notify_changes=False)}
 
 
-def _has_phase(db: Session, bangumi_id: int, is_preview: bool) -> bool:
-    """该番剧是否有指定阶段(先行/正式)的非留痕种子 → 决定详情页是否显示分段切换。"""
-    return bool(db.execute(
-        select(Torrent.id).join(Subscription, Torrent.subscription_id == Subscription.id)
-        .where(Subscription.bangumi_id == bangumi_id, Torrent.is_preview.is_(is_preview),
-               Torrent.status.notin_([TorrentStatus.SKIPPED, TorrentStatus.SUBMIT_FAILED]))
-        .limit(1)).first())
-
-
 @router.get("/{bangumi_id}")
 def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_db),
            episode_type: Literal["regular", "special", "credits", "trailer", "other"] | None = None):
@@ -840,8 +831,11 @@ def detail(bangumi_id: int, phase: str | None = None, db: Session = Depends(get_
     b = db.get(Bangumi, bangumi_id)
     if not b:
         raise HTTPException(404)
-    has_preview = _has_phase(db, b.id, True)
-    has_official = _has_phase(db, b.id, False)
+    phases = set(db.scalars(select(Torrent.is_preview).distinct()
+                            .join(Subscription, Torrent.subscription_id == Subscription.id)
+                            .where(Subscription.bangumi_id == b.id,
+                                   Torrent.status.notin_([TorrentStatus.SKIPPED, TorrentStatus.SUBMIT_FAILED]))))
+    has_preview, has_official = True in phases, False in phases
     # 阶段:未指定时,只有先行没正式 → 默认先行;否则默认正式。
     if phase not in ("preview", "official"):
         phase = "preview" if (has_preview and not has_official) else "official"

@@ -73,3 +73,39 @@ def test_android_stream_renders_comments_into_video(tmp_path, monkeypatch):
         assert red
         positions.append(min(red))
     assert positions[0] > positions[1]
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="FFmpeg is not installed")
+def test_hls_direct_seek_keeps_comment_time_and_60fps(tmp_path, monkeypatch):
+    from urllib.parse import urljoin
+    video = tmp_path / "episode.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=320x180:r=8",
+                    "-t", "10.5", "-c:v", "libx264", str(video)], check=True)
+    video.with_suffix(".xml").write_text('<i><d p="8,1,25,16711680">时间轴</d></i>', encoding="utf-8")
+    monkeypatch.setattr(files, "_video_file", lambda *args: (None, video))
+    app = FastAPI()
+    app.include_router(files.router)
+    app.dependency_overrides[files.get_db] = lambda: None
+    client = TestClient(app)
+    url = client.get("/api/files/1/mobile-playback").json()["danmaku_hls_url"]
+    playlist = client.get(url).text
+    assert "#EXT-X-PLAYLIST-TYPE:VOD" in playlist and "#EXT-X-ENDLIST" in playlist
+    assert "#EXTINF:2.500000," in playlist
+    segments = [urljoin(url, line) for line in playlist.splitlines() if line and not line.startswith("#")]
+    assert len(segments) == 3
+    # Jump straight to the final segment; the first eight seconds are never encoded.
+    late = client.get(segments[2])
+    assert late.status_code == 200
+    assert client.get(urljoin(url, "3.ts")).status_code == 404
+    frames = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-frames:v", "60",
+                             "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+                            input=late.content, capture_output=True, check=True).stdout
+    stride = 320 * 180 * 3
+    assert len(frames) == 60 * stride
+    xs = []
+    for pos in range(0, len(frames), stride):
+        frame = frames[pos:pos + stride]
+        pixels = [i // 3 % 320 for i in range(0, len(frame), 3)
+                  if frame[i] > 70 and frame[i] > frame[i + 1] + 40]
+        if pixels:
+            xs.append(min(pixels))
+    assert len(set(xs)) > 25 and xs[0] > xs[-1]

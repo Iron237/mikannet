@@ -7,7 +7,7 @@ export function mobilePlatform(device = navigator) {
 
 export function mobilePlayerLink(platform, links, player = 'vlc', origin = window.location.origin) {
   if (!links?.video_url || !platform) return ''
-  const embedded = player === 'vlc' && links.danmaku_stream_url
+  const embedded = player === 'vlc' && (links.danmaku_hls_url || links.danmaku_stream_url)
   const video = new URL(embedded || links.video_url, origin)
   if (!['http:', 'https:'].includes(video.protocol) || video.origin !== origin) return ''
   const track = links.ass_url && new URL(links.ass_url, origin)

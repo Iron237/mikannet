@@ -309,6 +309,20 @@ def playback_mp4(file_id: int, db: Session = Depends(get_db)):
     return mobile_playback.embedded_stream(video, mobile_playback.render_ass(video, server_rendered=True))
 
 
+@router.get("/{file_id}/danmaku/hls/index.m3u8")
+def playback_playlist(file_id: int, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    return Response(mobile_playback.hls_playlist(video), media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{file_id}/danmaku/hls/{index}.ts")
+def playback_segment(file_id: int, index: int, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    return Response(mobile_playback.hls_segment(video, index), media_type="video/mp2t",
+                    headers={"Cache-Control": "no-store"})
+
+
 @router.get("/{file_id}/danmaku/playback.xml")
 def playback_xml(file_id: int, db: Session = Depends(get_db)):
     _, video = _video_file(file_id, db)

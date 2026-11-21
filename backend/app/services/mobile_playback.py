@@ -4,6 +4,9 @@ import math
 import os
 import shutil
 import tempfile
+import subprocess
+from functools import lru_cache
+from threading import BoundedSemaphore
 from pathlib import Path
 from unicodedata import east_asian_width
 from urllib.parse import quote
@@ -14,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from lxml.etree import XMLSyntaxError
 
 from app.clients.episode_danmaku import LIMIT
-from app.services.episode_danmaku import xml_rows
+from app.services.episode_danmaku import video_duration, xml_rows
 
 
 def playback_links(file_id: int, video: Path) -> dict:
@@ -23,6 +26,7 @@ def playback_links(file_id: int, video: Path) -> dict:
     base = f"/api/files/{file_id}"
     return {
         "video_url": f"{base}/media/{quote(video.name, safe='')}",
+        "danmaku_hls_url": f"{base}/danmaku/hls/index.m3u8" if saved else None,
         "danmaku_stream_url": f"{base}/danmaku/playback.mp4" if saved else None,
         "ass_url": f"{base}/danmaku/playback.ass" if saved else None,
         "xml_url": f"{base}/danmaku/playback.xml" if saved else None,
@@ -105,6 +109,19 @@ def render_ass(video: Path, *, server_rendered: bool = False) -> str:
         lines.append(f"Dialogue: 0,{_timestamp(at)},{_timestamp(at + duration)},Danmaku,,0,0,0,,{tags}{message}\n")
     return "".join(lines)
 
+
+def _prepare_track(directory: str, track: str) -> None:
+    subtitles = Path(directory) / "danmaku.ass"
+    subtitles.write_text(track, encoding="utf-8")
+    fonts = Path(directory) / "fonts"
+    fonts.mkdir()
+    fallback = Path(__file__).resolve().parents[1] / "assets/danmaku-font/DroidSansFallback.ttf"
+    try:
+        os.link(fallback, fonts / fallback.name)
+    except OSError:
+        shutil.copyfile(fallback, fonts / fallback.name)
+
+
 def embedded_stream(video: Path, track: str):
     """Render timed ASS comments into a fragmented MP4 for mobile players needing a single URL."""
     executable = shutil.which("ffmpeg")
@@ -113,15 +130,7 @@ def embedded_stream(video: Path, track: str):
 
     async def chunks():
         with tempfile.TemporaryDirectory(prefix="mikannet-play-") as directory:
-            subtitles = Path(directory) / "danmaku.ass"
-            subtitles.write_text(track, encoding="utf-8")
-            fonts = Path(directory) / "fonts"
-            fonts.mkdir()
-            fallback = Path(__file__).resolve().parents[1] / "assets/danmaku-font/DroidSansFallback.ttf"
-            try:
-                os.link(fallback, fonts / fallback.name)
-            except OSError:
-                shutil.copyfile(fallback, fonts / fallback.name)
+            _prepare_track(directory, track)
             proc = await asyncio.create_subprocess_exec(
                 executable, "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-i", str(video), "-map", "0:v:0", "-map", "0:a:0?", "-sn",
@@ -147,3 +156,74 @@ def embedded_stream(video: Path, track: str):
     return StreamingResponse(chunks(), media_type="video/mp4", headers={
         "Cache-Control": "no-store", "Accept-Ranges": "none", "X-Accel-Buffering": "no",
     })
+
+# Each segment can be requested independently, including the first request after a seek.
+_SEGMENT_SECONDS = 4
+_ENCODERS = BoundedSemaphore(2)
+
+
+def _timeline(video: Path):
+    sidecar = video.with_suffix(".xml")
+    if sidecar.is_symlink() or not sidecar.is_file():
+        raise HTTPException(404, "本集没有可用弹幕")
+    v, x = video.stat(), sidecar.stat()
+    seconds = video_duration(video, v.st_size, v.st_mtime_ns)
+    if not seconds or math.ceil(seconds / _SEGMENT_SECONDS) > 100000:
+        raise HTTPException(422, "无法读取视频时长，请使用兼容播放")
+    return seconds, (v.st_size, v.st_mtime_ns, x.st_size, x.st_mtime_ns)
+
+
+def hls_playlist(video: Path) -> str:
+    seconds, _ = _timeline(video)
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
+             f"#EXT-X-TARGETDURATION:{_SEGMENT_SECONDS}", "#EXT-X-MEDIA-SEQUENCE:0"]
+    for index in range(math.ceil(seconds / _SEGMENT_SECONDS)):
+        if index:
+            lines.append("#EXT-X-DISCONTINUITY")  # Each TS muxer starts fresh continuity counters.
+        length = min(_SEGMENT_SECONDS, seconds - index * _SEGMENT_SECONDS)
+        lines.extend((f"#EXTINF:{length:.6f},", f"{index}.ts"))
+    return "\n".join([*lines, "#EXT-X-ENDLIST", ""])
+
+
+@lru_cache(maxsize=4)
+def _segment_track(video, xml_size, xml_mtime):
+    return render_ass(video, server_rendered=True)
+
+
+@lru_cache(maxsize=12)
+def _encode_segment(video, stamp, start, length):
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise HTTPException(503, "服务器缺少 ffmpeg")
+    track = _segment_track(video, *stamp[2:])
+    with tempfile.TemporaryDirectory(prefix="mikannet-segment-") as directory:
+        _prepare_track(directory, track)
+        # ASS uses the absolute episode clock, even when the decoder starts at a later keyframe.
+        filters = ("scale=w='min(1280,iw)':h=-2,fps=60,"
+                   f"setpts=PTS-STARTPTS+{start}/TB,ass=danmaku.ass:fontsdir=fonts,setpts=PTS-STARTPTS")
+        command = [executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", str(start),
+                   "-i", str(video), "-t", str(length), "-map", "0:v:0", "-map", "0:a:0?", "-sn",
+                   "-vf", filters, "-filter_threads", "2", "-c:v", "libx264", "-preset", "ultrafast",
+                   "-crf", "22", "-maxrate", "6M", "-bufsize", "6M", "-threads", "4",
+                   "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-muxdelay", "0",
+                   "-output_ts_offset", str(start), "-f", "mpegts", "pipe:1"]
+        try:
+            result = subprocess.run(command, cwd=directory, capture_output=True, timeout=30, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(503, "弹幕分段编码失败，可使用原片或兼容播放") from exc
+        if not result.stdout:
+            raise HTTPException(422, "该时段没有可播放的视频")
+        return result.stdout
+
+
+def hls_segment(video: Path, index: int) -> bytes:
+    seconds, stamp = _timeline(video)
+    start = index * _SEGMENT_SECONDS
+    if index < 0 or start >= seconds:
+        raise HTTPException(404, "视频分段超出范围")
+    if not _ENCODERS.acquire(timeout=6):
+        raise HTTPException(503, "分段编码繁忙", headers={"Retry-After": "1"})
+    try:
+        return _encode_segment(video, stamp, start, min(_SEGMENT_SECONDS, seconds - start))
+    finally:
+        _ENCODERS.release()

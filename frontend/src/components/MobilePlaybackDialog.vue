@@ -40,11 +40,12 @@ onMounted(() => { dialog.value.showModal(); prepare() })
       <p class="filename">{{ file.name }}</p>
       <p role="status">{{ message || (links?.ass_url ? '本集弹幕已就绪，可随视频一起打开。' : '正在读取播放地址…') }}</p>
       <a v-if="vlc" class="btn primary" :href="vlc">{{ links?.ass_url ? '用 VLC 播放弹幕' : '用 VLC 播放原片' }}</a>
-      <p v-if="links?.danmaku_stream_url" class="muted">服务器实时把弹幕叠到画面上。需要拖动进度、切换音轨或使用原片字幕时，可在下方打开原片。</p>
+      <p v-if="links?.danmaku_hls_url" class="muted">VLC 支持拖动进度，弹幕以 60 帧绘制。跳转时会加载对应片段。</p>
       <button v-if="!links?.ass_url" class="btn" @click="emit('select')">选择弹幕来源</button>
-      <a v-if="links?.danmaku_stream_url" class="btn" :href="links.danmaku_stream_url">在网页看弹幕</a>
+      <a v-if="links?.danmaku_stream_url" class="btn" :href="(platform === 'ios' && links.danmaku_hls_url) || links.danmaku_stream_url">在网页看弹幕</a>
       <button v-else class="btn" @click="emit('web')">在网页播放视频</button>
       <details v-if="links"><summary>其他播放器与文件</summary>
+        <a v-if="links.danmaku_hls_url" class="btn" :href="mobilePlayerLink(platform, { ...links, danmaku_hls_url: null })">VLC 兼容播放（顺序流）</a>
         <a v-if="links.ass_url" class="btn" :href="mobilePlayerLink(platform, links, 'original')">用 VLC 播放原片</a>
         <a v-if="platform === 'ios' && links.ass_url" class="btn" :href="mobilePlayerLink(platform, links, 'external-ass')">原片 + 外挂弹幕（可拖动）</a>
         <template v-if="platform === 'android'">
@@ -52,6 +53,7 @@ onMounted(() => { dialog.value.showModal(); prepare() })
           <p class="muted">如需使用本站弹幕，先下载本集 XML，再到弹弹play中加载本地弹幕。</p>
         </template>
         <a v-if="links.xml_url" class="btn" :href="links.xml_url" download>下载本集 XML</a>
+        <p v-if="platform === 'ios' && links.xml_url" class="muted">使用 NipaPlay 时，在 App 里通过 SMB 打开原片，再从弹幕轨道菜单导入本集 XML。</p>
         <label>视频地址<input class="input" readonly :value="absolute" @focus="$event.target.select()" /></label>
       </details>
       <p class="muted">请先安装 VLC，并确保手机能访问媒体服务器。已安装仍打不开时，可用系统浏览器重试。</p>

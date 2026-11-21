@@ -7,7 +7,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import (JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer,
+from sqlalchemy import (JSON, Boolean, DateTime, Enum, Float, ForeignKey, Index, Integer,
                         String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -337,3 +337,10 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON)   # {"v": ...} 包装任意值
+
+# Detail queries enter through the subscription or episode of the selected show.
+DETAIL_INDEXES = (
+    Index("ix_torrent_subscription_phase_status", Torrent.subscription_id, Torrent.is_preview, Torrent.status),
+    Index("ix_torrent_episode_episode", TorrentEpisode.episode_id),
+    Index("ix_video_file_episode_active", VideoFile.episode_id, VideoFile.is_active),
+)

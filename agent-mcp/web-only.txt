@@ -75,3 +75,5 @@ GET /api/files/{file_id}/media/{filename}
 GET /api/files/{file_id}/danmaku/playback.ass
 GET /api/files/{file_id}/danmaku/playback.xml
 GET /api/files/{file_id}/danmaku/playback.mp4
+GET /api/files/{file_id}/danmaku/hls/index.m3u8
+GET /api/files/{file_id}/danmaku/hls/{index}.ts

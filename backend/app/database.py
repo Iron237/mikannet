@@ -81,6 +81,9 @@ def init_db() -> None:
     Base.metadata.create_all(engine)
     _migrate_columns()
     _migrate_bangumi_nullable_mikan()
+    with engine.begin() as conn:
+        for index in models.DETAIL_INDEXES:
+            index.create(conn, checkfirst=True)
 
 
 def _migrate_columns() -> None:
