@@ -40,10 +40,13 @@ onMounted(() => { dialog.value.showModal(); prepare() })
       <p class="filename">{{ file.name }}</p>
       <p role="status">{{ message || (links?.ass_url ? '本集弹幕已就绪，可随视频一起打开。' : '正在读取播放地址…') }}</p>
       <a v-if="vlc" class="btn primary" :href="vlc">{{ links?.ass_url ? '用 VLC 播放弹幕' : '用 VLC 播放原片' }}</a>
+      <p v-if="platform === 'android' && links?.ass_url" class="muted">服务器实时把弹幕叠到画面上。需要拖动进度、切换音轨或使用原片字幕时，可在下方打开原片。</p>
       <button v-if="!links?.ass_url" class="btn" @click="emit('select')">选择弹幕来源</button>
-      <button class="btn" @click="emit('web')">在网页播放视频</button>
+      <a v-if="links?.danmaku_stream_url" class="btn" :href="links.danmaku_stream_url">在网页看弹幕</a>
+      <button v-else class="btn" @click="emit('web')">在网页播放视频</button>
       <details v-if="links"><summary>其他播放器与文件</summary>
         <template v-if="platform === 'android'">
+          <a v-if="links.ass_url" class="btn" :href="mobilePlayerLink(platform, links, 'original')">用 VLC 播放原片</a>
           <a class="btn" :href="dandan">用弹弹play概念版打开视频</a>
           <p class="muted">如需使用本站弹幕，先下载本集 XML，再到弹弹play中加载本地弹幕。</p>
         </template>
