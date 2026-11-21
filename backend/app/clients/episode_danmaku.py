@@ -70,15 +70,18 @@ def bili_catalog(title, numbers, direct=None):
                       keyword=title)["data"].get("result") or []
         seasons = [bili_season("season_id", sid, period)
                    for sid in list(dict.fromkeys(r["season_id"] for r in results if r.get("season_id")))[:4]]
+    return [row for season in seasons for row in bili_episodes(season, numbers, direct)]
+
+
+def bili_episodes(season, numbers, direct=None):
     out = []
-    for season in seasons:
-        for ep in season.get("episodes", []):
-            key, number = ep["id"], str(ep["title"])
-            if (direct and key != direct) or (not direct and numbers and number not in numbers):
-                continue
-            out.append(candidate("bilibili", key, season["title"], f'{number} {ep.get("long_title") or ""}',
-                                 number, (ep.get("duration") or 0)/1000 or None,
-                                 f"https://www.bilibili.com/bangumi/play/ep{key}"))
+    for ep in season.get("episodes", []):
+        key, number = ep["id"], str(ep["title"])
+        if (direct and key != direct) or (not direct and numbers and number not in numbers):
+            continue
+        out.append(candidate("bilibili", key, season["title"], f'{number} {ep.get("long_title") or ""}',
+                             number, (ep.get("duration") or 0)/1000 or None,
+                             f"https://www.bilibili.com/bangumi/play/ep{key}"))
     return out
 
 
@@ -99,6 +102,7 @@ def baha_catalog(title, numbers, direct=None):
                                      f"第 {number} 集 · 版本 {edition}", number,
                                      float(minutes)*60 if minutes else None,
                                      f"https://ani.gamer.com.tw/animeVideo.php?sn={key}"))
+                out[-1].update(edition=str(edition), acg_sn=anime.get("acgSn"))
     return out
 
 

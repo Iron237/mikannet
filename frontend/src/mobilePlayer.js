@@ -7,7 +7,7 @@ export function mobilePlatform(device = navigator) {
 
 export function mobilePlayerLink(platform, links, player = 'vlc', origin = window.location.origin) {
   if (!links?.video_url || !platform) return ''
-  const embedded = (player === 'vlc' || player === 'dandan') && (links.danmaku_hls_url || links.danmaku_stream_url)
+  const embedded = player === 'vlc' && (links.danmaku_hls_url || links.danmaku_stream_url)
   const video = new URL(embedded || links.video_url, origin)
   if (!['http:', 'https:'].includes(video.protocol) || video.origin !== origin) return ''
   const track = links.ass_url && new URL(links.ass_url, origin)
@@ -24,7 +24,8 @@ export function mobilePlayerLink(platform, links, player = 'vlc', origin = windo
 
 export function preferredMobilePlayer(platform) {
   try {
-    const saved = localStorage.getItem('mikannet.player.' + platform)
+    const legacy = localStorage.getItem('mikannet.player.' + platform)
+    const saved = localStorage.getItem('mikannet.nativePlayer.' + platform) || (legacy === 'vlc' ? '' : legacy)
     if (saved === 'vlc' || (platform === 'android' && saved === 'dandan') ||
         (['ios', 'android'].includes(platform) && saved === 'nipaplay')) return saved
   } catch { /* Private browsing may disable storage. */ }
@@ -32,5 +33,5 @@ export function preferredMobilePlayer(platform) {
 }
 
 export function rememberMobilePlayer(platform, player) {
-  try { localStorage.setItem('mikannet.player.' + platform, player) } catch { /* optional */ }
+  try { localStorage.setItem('mikannet.nativePlayer.' + platform, player) } catch { /* optional */ }
 }

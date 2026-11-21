@@ -8,11 +8,12 @@ const emit = defineEmits(['close', 'web', 'select', 'ready'])
 const dialog = ref(null)
 const links = ref(props.file.mobile_playback)
 const message = ref('')
-const showLibrary = ref(preferredMobilePlayer(props.platform) === 'nipaplay')
+const preferred = preferredMobilePlayer(props.platform)
+const showLibrary = ref(preferred === 'nipaplay' || (!preferred && props.platform === 'ios'))
 const addressInput = ref(null)
 const copyStatus = ref('')
 const episodeAddress = computed(() => {
-  const path = links.value?.danmaku_hls_url || links.value?.video_url
+  const path = links.value?.video_url
   return path ? new URL(path, window.location.origin).href : ''
 })
 async function copyEpisodeAddress() {
@@ -27,30 +28,44 @@ async function copyEpisodeAddress() {
     copyStatus.value = document.execCommand('copy') ? '已复制' : '请长按所选地址复制'
   }
 }
-const libraryAddress = window.location.origin
+const libraryAddress = window.location.origin + '/native'
+const davAddress = window.location.origin + '/player-dav/'
+const checking = ref(false)
+const sourceNames = { bilibili: 'B 站', bahamut: '巴哈姆特动画疯', local: '已有 XML', dandan_combined: '弹弹play综合' }
+async function checkSource() {
+  checking.value = true
+  try {
+    const r = await api.get('/api/files/' + props.file.id + '/danmaku/preferred')
+    message.value = r.source ? (sourceNames[r.source] + ' · ' + r.count + ' 条弹幕') : (r.status === 'needs_selection' ? '分集或版本需手动确认。' : '未找到可用的弹幕。')
+    const statuses = { restricted: '访问受限', unavailable: '暂不可用', empty: '无匹配弹幕', needs_selection: '需核对版本' }
+    const notes = Object.entries(r.attempts || {}).filter(([k,v]) => ['bilibili','bahamut'].includes(k) && statuses[v.status]).map(([k,v]) => sourceNames[k] + '：' + statuses[v.status])
+    if (notes.length) message.value += '（' + notes.join('，') + '）'
+  } catch (error) { message.value = error.message } finally { checking.value = false }
+}
 function choosePlayer(player) {
   rememberMobilePlayer(props.platform, player)
   showLibrary.value = player === 'nipaplay'
 }
 const vlc = computed(() => mobilePlayerLink(props.platform, links.value))
 const dandan = computed(() => mobilePlayerLink(props.platform, links.value, 'dandan'))
-const absolute = computed(() => links.value?.video_url && new URL(links.value.video_url, window.location.origin).href)
 
-async function prepare() {
+async function saveMissing() {
+  checking.value = true
   try {
-    if (!links.value) links.value = await api.get('/api/files/' + props.file.id + '/mobile-playback')
-    if (links.value.ass_url) return
-    message.value = '正在检查本集弹幕…'
     const result = await api.post('/api/files/' + props.file.id + '/danmaku/auto')
     if (['saved', 'existing'].includes(result.status)) {
       links.value = await api.get('/api/files/' + props.file.id + '/mobile-playback')
       emit('ready', links.value)
-      message.value = ''
+      message.value = '同名 XML 已就绪。'
     } else {
-      const statuses = { disabled: '自动弹幕已关闭。', unconfigured: '自动匹配尚未配置弹弹play凭据。',
-        empty: '没有找到可用弹幕。', needs_selection: '需要手动确认分集。' }
-      message.value = statuses[result.status] || '这集还没有保存弹幕。'
+      message.value = { disabled: '自动下载已关闭。', needs_selection: '请手动确认分集。' }[result.status] || '本集暂无可自动保存的弹幕。'
     }
+  } catch (error) { message.value = error.message } finally { checking.value = false }
+}
+
+async function prepare() {
+  try {
+    if (!links.value) links.value = await api.get('/api/files/' + props.file.id + '/mobile-playback')
   } catch (error) { message.value = error.message }
 }
 onMounted(() => { dialog.value.showModal(); prepare() })
@@ -62,33 +77,39 @@ onMounted(() => { dialog.value.showModal(); prepare() })
     <div class="panel">
       <header><h3 id="mobile-player-title">手机播放</h3><button class="btn" @click="emit('close')">关闭</button></header>
       <p class="filename">{{ file.name }}</p>
-      <p role="status">{{ message || (links?.ass_url ? '本集弹幕已就绪，可随视频一起打开。' : '正在读取播放地址…') }}</p>
-      <a v-if="vlc" class="btn primary" :href="vlc" @click="choosePlayer('vlc')">{{ links?.ass_url ? '用 VLC 播放弹幕' : '用 VLC 播放原片' }}</a>
-      <a v-if="platform === 'android' && dandan" class="btn" :href="dandan" @click="choosePlayer('dandan')">用弹弹play概念版播放{{ links?.danmaku_hls_url ? '弹幕' : '原片' }}</a>
-      <button class="btn" @click="choosePlayer('nipaplay')">用 NipaPlay 播放</button>
+      <p role="status">{{ message || (links ? '默认播放原片，弹幕可在播放器内开关和调节。' : '正在读取播放地址…') }}</p>
+      <a v-if="platform === 'android' && dandan" class="btn primary" :href="dandan" @click="choosePlayer('dandan')">用弹弹play概念版播放原片</a>
+      <button class="btn" :class="{ primary: platform === 'ios' }" @click="choosePlayer('nipaplay')">用 NipaPlay 播放</button>
+      <details v-if="platform === 'android'"><summary>概念版自动加载 B 站、巴哈弹幕</summary>
+        <label>只读 WebDAV 地址<input class="input" readonly :value="davAddress" @focus="$event.target.select()" /></label>
+        <p>在概念版媒体库添加此 WebDAV 地址，匿名连接，从库内打开分集，播放器会加载同名 XML。网页直开原片时可使用 App 自己的匹配。</p>
+      </details>
       <div v-if="showLibrary" class="library-setup">
         <label>本集播放地址<input ref="addressInput" class="input" readonly :value="episodeAddress" @focus="$event.target.select()" /></label>
         <button class="btn" :disabled="!episodeAddress" @click="copyEpisodeAddress">复制本集播放链接</button>
         <span role="status">{{ copyStatus }}</span>
         <p>在 NipaPlay 的「视频播放器 → 输入链接」粘贴并播放。</p>
-        <label>共享主机地址<input class="input" readonly :value="libraryAddress" @focus="$event.target.select()" /></label>
-        <p>如需浏览全库，在 NipaPlay 的「设置 → 网络媒体库 → 新增共享客户端」添加共享主机地址。若番剧详情提示登录，可使用上面的本集播放链接。</p>
+        <label>自定义弹幕 API 与共享主机地址<input class="input" readonly :value="libraryAddress" @focus="$event.target.select()" /></label>
+        <p>要自动按 B 站、巴哈顺序取弹幕，在「设置 → 网络设置 → 自定义弹弹play API 服务器」填入此地址。再到「网络媒体库 → 新增共享客户端」添加同一地址，从共享库播放可直接绑定分集。切回默认 API 即可使用播放器官方服务。</p>
       </div>
+      <button class="btn" :disabled="checking" @click="checkSource">{{ checking ? '正在匹配…' : '检查本集优先弹幕源' }}</button>
+      <a v-if="vlc" class="btn" :href="vlc" @click="choosePlayer('vlc')">{{ links?.ass_url ? '用 VLC 播放弹幕' : '用 VLC 播放原片' }}</a>
       <p v-if="links?.danmaku_hls_url" class="muted">弹幕点播支持拖动进度，弹幕以 60 帧绘制。跳转时会加载对应片段。</p>
-      <button v-if="!links?.ass_url" class="btn" @click="emit('select')">选择弹幕来源</button>
+      <button class="btn" @click="emit('select')">选择弹幕来源</button>
       <a v-if="links?.danmaku_stream_url" class="btn" :href="(platform === 'ios' && links.danmaku_hls_url) || links.danmaku_stream_url">在网页看弹幕</a>
       <button v-else class="btn" @click="emit('web')">在网页播放视频</button>
       <details v-if="links"><summary>其他播放器与文件</summary>
+        <button v-if="!links.xml_url" class="btn" :disabled="checking" @click="saveMissing">自动补齐同名 XML</button>
         <a v-if="links.danmaku_hls_url" class="btn" :href="mobilePlayerLink(platform, { ...links, danmaku_hls_url: null })">VLC 兼容播放（顺序流）</a>
         <a v-if="links.ass_url" class="btn" :href="mobilePlayerLink(platform, links, 'original')">用 VLC 播放原片</a>
         <a v-if="platform === 'ios' && links.ass_url" class="btn" :href="mobilePlayerLink(platform, links, 'external-ass')">原片 + 外挂弹幕（可拖动）</a>
         <template v-if="platform === 'android'">
-          <a v-if="links.xml_url" class="btn" :href="mobilePlayerLink(platform, { video_url: links.video_url }, 'dandan')">用弹弹play打开原片</a>
           <p class="muted">如需在播放器内调节弹幕样式，可在概念版里从 SMB 打开原片并加载同目录的同名 XML。</p>
         </template>
-        <a v-if="links.xml_url" class="btn" :href="links.xml_url" download>下载本集 XML</a>
+        <a v-if="links.preferred_xml_url" class="btn" :href="links.preferred_xml_url" download>下载优先来源 XML</a>
+        <a v-if="links.xml_url" class="btn" :href="links.xml_url" download>下载已保存 XML</a>
         <p v-if="links.xml_url" class="muted">使用 NipaPlay 时，在 App 里通过 SMB 打开原片，再从弹幕轨道菜单导入本集 XML。</p>
-        <label>视频地址<input class="input" readonly :value="absolute" @focus="$event.target.select()" /></label>
+        <label>视频地址<input class="input" readonly :value="episodeAddress" @focus="$event.target.select()" /></label>
       </details>
       <p class="muted">手机和播放器都需要能访问此服务器。使用代理时，请让局域网地址直连。</p>
     </div>

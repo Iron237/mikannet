@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from lxml.etree import XMLSyntaxError
 
 from app.clients.episode_danmaku import LIMIT
+from app.services.preferred_danmaku import PRIORITY
 from app.services.episode_danmaku import video_duration, xml_rows
 
 
@@ -25,6 +26,10 @@ def playback_links(file_id: int, video: Path) -> dict:
     saved = not sidecar.is_symlink() and sidecar.is_file()
     base = f"/api/files/{file_id}"
     return {
+        "native_source_order": list(PRIORITY),
+        "player_api_url": "/native",
+        "player_webdav_url": "/player-dav/",
+        "preferred_xml_url": f"{base}/danmaku/preferred.xml",
         "video_url": f"{base}/media/{quote(video.name, safe='')}",
         "danmaku_hls_url": f"{base}/danmaku/hls/index.m3u8" if saved else None,
         "danmaku_stream_url": f"{base}/danmaku/playback.mp4" if saved else None,

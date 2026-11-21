@@ -71,4 +71,8 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 
 ### 手机弹幕播放器
 
-使用 `list_player_library` 获取本地番剧 ID，再用 `list_player_episodes(anime_id)` 获取分集的 `shareId`、文件名和相对播放地址 `streamPath`。NipaPlay 在「设置 → 网络媒体库 → 新增共享客户端」添加 Mikannet 服务根地址即可浏览。若客户端详情要求登录，可在「视频播放器 → 输入链接」粘贴完整分集地址。Android 弹弹play概念版也可以从单集的「手机播放」直接打开。站内已有 XML 时播放合成弹幕，有需要单独调节样式时可通过 SMB 打开原片并加载同名 XML。
+NipaPlay 与 Android 弹弹play概念版默认打开 `video_url` 原片。VLC 仍可选已有同名 XML 的 60 fps 合成点播。
+
+- NipaPlay 的网络设置支持自定义弹弹play API。将 `player_api_url` 补全成完整地址，同时用作自定义 API 和共享媒体库主机，从该库选集可将本地文件 ID 直接绑定到原生弹幕轨。自定义服务只提供本站作品的匹配、详情和弹幕。切回官方 API 后使用客户端官方弹幕服务。
+- Android 概念版添加匿名只读 WebDAV 媒体库，地址为 `player_webdav_url`，从库内选集时客户端会读取虚拟同名 XML。网页直接启动原片时使用客户端自身的弹幕功能。
+- `get_preferred_danmaku(file_id)` 返回实际来源、条数和各源失败原因。优先匹配 B 站，其次巴哈原版，再退回本地 XML 或弹弹play唯一精确匹配。若都不可用可手动选集。读取 `preferred_xml_url` 不写入 NAS。自动下载保留已有文件。通过 bangumi-data 的同一 bgm.tv 条目标识关联平台标题、播出页与繁体译名。

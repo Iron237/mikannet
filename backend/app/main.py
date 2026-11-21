@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app import scheduler
 from app._version import VERSION
 from app.api import (backup, bangumi, bd, config, discover, files, import_mikan, launch,
-                     logs, nipaplay, notifications, search, setup, subscriptions, system, tasks, ws)
+                     logs, native_player, nipaplay, notifications, search, setup, subscriptions, system, tasks, ws)
 from app.clients.downloader import downloader
 from app.config import settings
 from app.database import init_db
@@ -72,6 +72,7 @@ app.include_router(bd.router)
 app.include_router(ws.router)
 app.include_router(files.router)
 app.include_router(nipaplay.router)
+app.include_router(native_player.router)
 app.include_router(notifications.router)
 app.include_router(import_mikan.router)
 app.include_router(config.router)

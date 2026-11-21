@@ -13,6 +13,7 @@
 {"fields": {"release_id": {"type": "integer"}}, "required": ["release_id"], "tool": "get_bd_release"}
 {"fields": {"file_id": {"type": "integer"}}, "required": ["file_id"], "tool": "get_mobile_playback"}
 {"fields": {}, "required": [], "tool": "get_preferences"}
+{"fields": {"file_id": {"type": "integer"}}, "required": ["file_id"], "tool": "get_preferred_danmaku"}
 {"fields": {}, "required": [], "tool": "library_calendar"}
 {"fields": {"verify_files": {"default": true, "type": "boolean"}}, "required": [], "tool": "library_issues"}
 {"fields": {}, "required": [], "tool": "library_periods"}

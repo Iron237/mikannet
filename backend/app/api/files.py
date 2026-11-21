@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.clients import dandanplay
-from app.services import danmaku, episode_danmaku, mobile_playback
+from app.services import danmaku, episode_danmaku, mobile_playback, preferred_danmaku
 from app.database import get_db
 from app.models import Episode, EpisodeType, Subscription, Torrent, VideoFile
 
@@ -105,7 +105,30 @@ def save_danmaku(file_id: int, selection: DanmakuSelection, browser: bool = Fals
 @router.post("/{file_id}/danmaku/auto")
 def auto_danmaku(file_id: int, db: Session = Depends(get_db)):
     vf, video = _video_file(file_id, db)
-    return danmaku.fetch_available(video, vf.original_name, is_preview=vf.torrent.is_preview)
+    preview = vf.torrent.is_preview
+    target = None if preview else preferred_danmaku.target_for(vf, db.get(Episode, vf.episode_id) if vf.episode_id else None)
+    return danmaku.fetch_available(video, vf.original_name, is_preview=preview, target=target)
+
+
+def preferred_track(file_id, db):
+    file, video = _video_file(file_id, db)
+    episode = db.get(Episode, file.episode_id) if file.episode_id else None
+    target = preferred_danmaku.target_for(file, episode)
+    return preferred_danmaku.resolve(video, target, file.original_name)
+
+
+@router.get("/{file_id}/danmaku/preferred")
+def preferred_status(file_id: int, db: Session = Depends(get_db)):
+    _, report = preferred_track(file_id, db)
+    return report
+
+
+@router.get("/{file_id}/danmaku/preferred.xml")
+def preferred_xml(file_id: int, db: Session = Depends(get_db)):
+    data, report = preferred_track(file_id, db)
+    if not data:
+        raise HTTPException(404, detail=report)
+    return Response(data, media_type="application/xml", headers={"X-Danmaku-Source": report["source"]})
 
 
 @router.get("/{file_id}/danmaku/sources")
@@ -288,6 +311,7 @@ def mobile_playback_info(file_id: int, db: Session = Depends(get_db)):
     return mobile_playback.playback_links(file_id, video)
 
 
+@router.head("/{file_id}/media/{filename}")
 @router.get("/{file_id}/media/{filename}")
 def named_media(file_id: int, filename: str, db: Session = Depends(get_db)):
     _, video = _video_file(file_id, db)

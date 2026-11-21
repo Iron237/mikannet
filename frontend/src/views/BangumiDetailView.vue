@@ -55,7 +55,7 @@ function playFile(file, number = null) {
   playerFile.value = null
   mobileFile.value = { file, number }
   const player = preferredMobilePlayer(platform)
-  if (player && player !== 'nipaplay' && file.mobile_playback?.ass_url) {
+  if (player && player !== 'nipaplay' && (player === 'dandan' ? file.mobile_playback?.video_url : file.mobile_playback?.ass_url)) {
     const url = mobilePlayerLink(platform, file.mobile_playback, player)
     if (url) window.location.assign(url)
   }
@@ -202,7 +202,7 @@ async function prepareDanmaku(file) {
   try {
     const result = await api.post(`/api/files/${file.id}/danmaku/auto`)
     const messages = { needs_selection: '弹幕需要手动选集，可点击「下载弹幕」。',
-      unconfigured: '自动弹幕需要先在设置中填写弹弹play凭据。', empty: '这集暂无可用弹幕。' }
+      unconfigured: '弹弹play综合源需要先在设置中填写凭据。', empty: '这集暂无可用弹幕。' }
     if (result.status === 'saved') opMsg.value = `已自动保存 ${result.count} 条弹幕。`
     else if (messages[result.status]) opMsg.value = messages[result.status]
   } catch (e) { opMsg.value = '自动弹幕：' + e.message }

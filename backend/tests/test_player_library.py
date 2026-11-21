@@ -50,6 +50,6 @@ def test_shared_library_resolves_saved_bare_and_unavailable_files(tmp_path, monk
         assert catalog[0]["imageUrl"].startswith("http://testserver/data/posters/")
         episodes = client.get(base + "/1").json()["data"]["episodes"]
         assert [e["shareId"] for e in episodes] == ["1", "2"]
-        assert episodes[0]["streamPath"] == "/api/files/1/danmaku/hls/index.m3u8"
+        assert episodes[0]["streamPath"].startswith("/api/media/local/share/episodes/1/")
         assert episodes[1]["streamPath"].endswith("%232.mkv")
         assert client.get(base + "/900").status_code == 404

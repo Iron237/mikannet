@@ -273,15 +273,15 @@ def process_torrent(db: Session, torrent_id: int) -> None:
         log.exception("后处理生命周期处理失败 #%s", t.id)
 
     if first_archive and settings.danmaku_auto_download and not t.is_batch and not t.is_preview:
-        from app.clients import dandanplay
+        from app.services.preferred_danmaku import target_for
         from app.services.danmaku import fetch_available
-        if dandanplay.configured() and t.subscription and t.subscription.mikan_subgroup_id not in ("local", "auto"):
+        if t.subscription and t.subscription.mikan_subgroup_id not in ("local", "auto"):
             active = [f for f in t.files if f.is_active and f.episode_id]
             if len(active) == 1:
                 file = active[0]
                 try:
                     result = fetch_available(settings.download_root_local / file.relative_path, file.original_name,
-                                             is_preview=t.is_preview)
+                                             is_preview=t.is_preview, target=target_for(file, db.get(Episode, file.episode_id)))
                     log.info("单集自动弹幕 #%s: %s", file.id, result["status"])
                 except Exception:
                     log.exception("单集自动弹幕失败 #%s", file.id)

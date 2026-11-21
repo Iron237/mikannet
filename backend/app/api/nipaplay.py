@@ -6,10 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.files import _safe_path
+from app.api.files import _safe_path, named_media
 from app.database import get_db
 from app.models import Bangumi, Episode, Subscription, Torrent, VideoFile
-from app.services.mobile_playback import playback_links
 
 router = APIRouter(prefix="/api/media/local/share", tags=["nipaplay"])
 
@@ -43,7 +42,6 @@ def shared_episodes(anime_id: int, db: Session = Depends(get_db)):
             path, _ = _safe_path(file.relative_path)
             if not path.is_file():
                 continue
-            links = playback_links(file.id, path)
         except (OSError, HTTPException):
             continue
         name = PurePosixPath(file.relative_path).name
@@ -53,5 +51,11 @@ def shared_episodes(anime_id: int, db: Session = Depends(get_db)):
         episodes.append({"shareId": str(file.id), "fileName": name,
                          "title": ("先行版 · " if preview else "") + title,
                          "fileExists": True, "fileSize": file.size or 0,
-                         "streamPath": links["danmaku_hls_url"] or links["video_url"]})
+                         "streamPath": f"/api/media/local/share/episodes/{file.id}/{quote(path.name, safe='')}"})
     return {"data": {"episodes": episodes}}
+
+
+@router.head("/episodes/{file_id}/{filename}")
+@router.get("/episodes/{file_id}/{filename}")
+def stream_episode(file_id: int, filename: str, db: Session = Depends(get_db)):
+    return named_media(file_id, filename, db)

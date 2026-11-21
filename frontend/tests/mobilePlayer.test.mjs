@@ -30,7 +30,7 @@ test('Android opens the time-indexed stream in VLC', () => {
 test('Android concept app selects the exact episode and falls back to original media', () => {
   const direct = mobilePlayerLink('android', links, 'dandan', origin)
   assert.ok(direct.endsWith('action=android.intent.action.VIEW;package=com.xyoye.dandanplay;end'))
-  assert.ok(direct.includes(links.danmaku_hls_url + '#Intent;'))
+  assert.ok(direct.includes(links.video_url + '#Intent;'))
   assert.ok(mobilePlayerLink('android', { video_url: links.video_url }, 'dandan', origin)
     .includes(links.video_url + '#Intent;'))
   assert.equal(mobilePlayerLink('android', { video_url: 'https://elsewhere.example/a.mp4' }, 'dandan', origin), '')
