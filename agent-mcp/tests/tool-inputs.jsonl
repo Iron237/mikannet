@@ -11,6 +11,7 @@
 {"fields": {}, "required": [], "tool": "discover_calendar"}
 {"fields": {"bangumi_id": {"type": "integer"}, "episode_type": {"anyOf": [{"enum": ["regular", "special", "credits", "trailer", "other"], "type": "string"}, {"type": "null"}]}, "phase": {"anyOf": [{"type": "string"}, {"type": "null"}]}}, "required": ["bangumi_id"], "tool": "get_anime"}
 {"fields": {"release_id": {"type": "integer"}}, "required": ["release_id"], "tool": "get_bd_release"}
+{"fields": {"file_id": {"type": "integer"}}, "required": ["file_id"], "tool": "get_mobile_playback"}
 {"fields": {}, "required": [], "tool": "get_preferences"}
 {"fields": {}, "required": [], "tool": "library_calendar"}
 {"fields": {"verify_files": {"default": true, "type": "boolean"}}, "required": [], "tool": "library_issues"}

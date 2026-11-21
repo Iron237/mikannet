@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.clients import dandanplay
-from app.services import danmaku, episode_danmaku
+from app.services import danmaku, episode_danmaku, mobile_playback
 from app.database import get_db
 from app.models import Episode, EpisodeType, Subscription, Torrent, VideoFile
 
@@ -280,6 +280,36 @@ def _transcode(path: Path):
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+@router.get("/{file_id}/mobile-playback")
+def mobile_playback_info(file_id: int, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    return mobile_playback.playback_links(file_id, video)
+
+
+@router.get("/{file_id}/media/{filename}")
+def named_media(file_id: int, filename: str, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    if filename != video.name:
+        raise HTTPException(404, "文件名与该记录不符")
+    return FileResponse(video, filename=video.name, content_disposition_type="inline")
+
+
+@router.get("/{file_id}/danmaku/playback.ass")
+def playback_ass(file_id: int, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    return Response(mobile_playback.render_ass(video), media_type="text/x-ssa; charset=utf-8",
+                    headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/{file_id}/danmaku/playback.xml")
+def playback_xml(file_id: int, db: Session = Depends(get_db)):
+    _, video = _video_file(file_id, db)
+    if not _existing_xml(video):
+        raise HTTPException(404, "没有同名 XML 弹幕")
+    path = video.with_suffix(".xml")
+    return FileResponse(path, media_type="application/xml", filename=path.name)
 
 
 @router.get("/{file_id}/stream")

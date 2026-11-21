@@ -69,3 +69,8 @@ GET /api/logs
 GET /api/logs/dir
 GET /api/logs/archives
 GET /api/logs/archives/{name}
+
+# 手机播放器直接读取的媒体与弹幕文件。Agent 使用 get_mobile_playback 查询相对地址。
+GET /api/files/{file_id}/media/{filename}
+GET /api/files/{file_id}/danmaku/playback.ass
+GET /api/files/{file_id}/danmaku/playback.xml

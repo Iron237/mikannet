@@ -64,3 +64,7 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 `list_library` 支持组合 `kind`（tv、web、movie、ova）、`year` 和 `quarter`。`numbered` 表示该作品按分集计算进度。`get_anime` 的可选 `episode_type` 仅筛选 `episodes`，接受 regular、special、credits、trailer、other。旧字段 `type` 保留大类，`chapter_role` 可区分 opening、ending、bonus_ova、bonus_movie 和 mad。`assign_file` 接受具体类型。将 `update_anime_policy` 的 `body.kind` 设为具体形态会保留手动选择；传 auto 后下次元数据同步恢复自动分类。
 
 `search_releases` 可按 `source_category` 原文或 `episode_type` 筛选。动漫花园「季度全集」和 Nyaa「Anime - Raw」属于来源栏目；`chips.ep_type` 和 `chips.chapter_role` 来自发布标题与已知作品形态。混合包返回 `chips.mixed_content=true`，混合包和明确的非视频栏目返回空章节大类。
+
+### 手机播放
+
+用 `get_mobile_playback(file_id)` 获取 `video_url`、`ass_url` 和 `xml_url`，用手机可访问的 Mikannet 服务地址补全相对路径。后两个字段为空表示没有可用的同名 XML。可调用 `auto_danmaku`，或预览并保存所选来源后再次查询。Android 与 iOS 的 VLC 均可将原画和 ASS 弹幕轨一起打开。桌面 Agent 只查询地址，打开 App 由手机用户点击。

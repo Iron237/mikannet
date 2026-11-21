@@ -47,8 +47,17 @@ def _file_out(f) -> dict:
     + 原生启动 URL(本机默认播放器播放 / 资源管理器定位;未配置宿主前缀则为 None)。"""
     from pathlib import PurePosixPath
 
-    from app.services import launch
+    from app.services import launch, mobile_playback
     exists = _file_exists(f.relative_path)
+    mobile = None
+    if exists:
+        root = settings.download_root_local.resolve()
+        try:
+            video = (root / f.relative_path).resolve()
+            if video.is_relative_to(root):
+                mobile = mobile_playback.playback_links(f.id, video)
+        except (OSError, RuntimeError):
+            pass
     return {
         "id": f.id, "path": f.relative_path, "name": PurePosixPath(f.relative_path).name,
         "original_name": f.original_name,   # 整理改名前的原始文件名(保留字幕组/版本等信息)
@@ -57,7 +66,7 @@ def _file_out(f) -> dict:
         "color_depth": f.color_depth, "hdr": f.hdr, "bitrate": f.bitrate,
         "audio_tracks": f.audio_tracks, "subtitle_tracks": f.subtitle_tracks,
         "preferred": bool(f.is_preferred),
-        "exists": exists,
+        "exists": exists, "mobile_playback": mobile,
         "play_url": launch.media_launch("play", f.relative_path) if exists else None,
         "reveal_url": launch.media_launch("reveal", f.relative_path) if exists else None,
         "stream_url": f"/api/files/{f.id}/stream" if exists else None,

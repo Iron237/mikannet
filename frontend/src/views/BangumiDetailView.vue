@@ -14,6 +14,8 @@ import ChangeSourceModal from '../components/ChangeSourceModal.vue'
 import ResourceStrategyCard from '../components/ResourceStrategyCard.vue'
 import DanmakuInventory from '../components/DanmakuInventory.vue'
 import DanmakuDialog from '../components/DanmakuDialog.vue'
+import MobilePlaybackDialog from '../components/MobilePlaybackDialog.vue'
+import { mobilePlatform, mobilePlayerLink } from '../mobilePlayer'
 import MediaPlayerModal from '../components/MediaPlayerModal.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
 
@@ -45,6 +47,33 @@ const editForm = ref({ type: 'regular', number: '' })
 const delFile = ref(null)        // 待删文件
 const delFileDisk = ref(false)
 const playerFile = ref(null)
+const platform = mobilePlatform()
+const mobileFile = ref(null)
+function playFile(file, number = null) {
+  if (!platform) return nativePlay(file)
+  if (!file?.stream_url) return
+  playerFile.value = null
+  mobileFile.value = { file, number }
+  if (file.mobile_playback?.ass_url) {
+    const url = mobilePlayerLink(platform, file.mobile_playback)
+    if (url) window.location.assign(url)
+  }
+}
+function selectMobileDanmaku() {
+  danmaku.value = mobileFile.value
+  mobileFile.value = null
+}
+function mobileWebPlay() {
+  playerFile.value = mobileFile.value.file
+  mobileFile.value = null
+}
+function episodeFile(ep) {
+  return ep.files.find(f => f.preferred && f.stream_url) || ep.files.find(f => f.stream_url) || ep.files[0]
+}
+function savedDanmaku(id) {
+  inventory.value?.markSaved(id)
+  if (platform) load()
+}
 const danmaku = ref(null)
 const browserOpen = ref(false)
 const browserPath = ref('')
@@ -494,10 +523,10 @@ onUnmounted(() => { mounted = false })
             <Icon name="refresh" :size="12" /> {{ ep.status === 'completed' ? '重试入库' : '重试下载' }}
           </button>
           <template v-if="ep.files.length">
-            <button class="btn xs primary" title="使用 Windows 默认播放器（如 PotPlayer）" @click.stop="nativePlay(ep.files[0])">
-              <Icon name="play" :size="12" /> 本机播放
+            <button class="btn xs primary" :disabled="!episodeFile(ep).stream_url && !!platform" :title="platform ? '用手机播放器观看' : '使用 Windows 默认播放器'" @click.stop="playFile(episodeFile(ep), ep.type === 'regular' ? ep.number : null)">
+              <Icon name="play" :size="12" /> {{ platform ? '手机播放' : '本机播放' }}
             </button>
-            <button class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click.stop="native(ep.files[0].reveal_url)">
+            <button v-if="!platform" class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click.stop="native(ep.files[0].reveal_url)">
               <Icon name="folder-open" :size="12" /> 打开位置
             </button>
           </template>
@@ -508,8 +537,8 @@ onUnmounted(() => { mounted = false })
           <div v-for="f in ep.files" :key="f.id" class="file">
             <FileTags :file="f" :show-path="true" />
             <div class="file-ops">
-              <button class="btn xs primary" title="使用 Windows 默认播放器（如 PotPlayer）" @click="nativePlay(f)"><Icon name="play" :size="12" /> 本机播放</button>
-              <button class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click="native(f.reveal_url)"><Icon name="folder-open" :size="12" /> 打开位置</button>
+              <button class="btn xs primary" :disabled="!f.stream_url && !!platform" :title="platform ? '用手机播放器观看' : '使用 Windows 默认播放器'" @click="playFile(f, ep.type === 'regular' ? ep.number : null)"><Icon name="play" :size="12" /> {{ platform ? '手机播放' : '本机播放' }}</button>
+              <button v-if="!platform" class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click="native(f.reveal_url)"><Icon name="folder-open" :size="12" /> 打开位置</button>
               <button type="button" class="btn xs" :disabled="f.exists === false" @click="danmaku = { file: f, number: ep.type === 'regular' ? ep.number : null }">下载弹幕</button>
               <button class="btn xs" title="浏览器兼容备用播放" @click="webPlay(f)"><Icon name="external" :size="12" /> 网页备用</button>
               <button class="btn xs" title="网页内浏览媒体目录" @click="browseFile(f)"><Icon name="folder" :size="12" /> 网页管理</button>
@@ -541,8 +570,8 @@ onUnmounted(() => { mounted = false })
         <div v-for="f in b.unmapped_files" :key="'u' + f.id" class="card file unmapped">
           <FileTags :file="f" :show-path="true" />
           <div class="file-ops">
-            <button class="btn xs primary" title="使用 Windows 默认播放器（如 PotPlayer）" @click="nativePlay(f)"><Icon name="play" :size="12" /> 本机播放</button>
-            <button class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click="native(f.reveal_url)"><Icon name="folder-open" :size="12" /> 打开位置</button>
+            <button class="btn xs primary" :disabled="!f.stream_url && !!platform" :title="platform ? '用手机播放器观看' : '使用 Windows 默认播放器'" @click="playFile(f)"><Icon name="play" :size="12" /> {{ platform ? '手机播放' : '本机播放' }}</button>
+            <button v-if="!platform" class="btn xs" title="在 Windows 文件资源管理器中定位文件" @click="native(f.reveal_url)"><Icon name="folder-open" :size="12" /> 打开位置</button>
             <button type="button" class="btn xs" :disabled="f.exists === false" @click="danmaku = { file: f, number: null }">下载弹幕</button>
             <button class="btn xs" title="浏览器兼容备用播放" @click="webPlay(f)"><Icon name="external" :size="12" /> 网页备用</button>
             <button class="btn xs" title="网页内浏览媒体目录" @click="browseFile(f)"><Icon name="folder" :size="12" /> 网页管理</button>
@@ -586,8 +615,11 @@ onUnmounted(() => { mounted = false })
                     @close="importReleases = null" @done="onImported" />
 
     <DanmakuDialog v-if="danmaku && b" :file="danmaku.file" :title="b.title" :number="danmaku.number"
-                   @saved="id => inventory?.markSaved(id)" @close="danmaku = null" />
-    <MediaPlayerModal :file="playerFile" @close="playerFile = null" />
+                   @saved="savedDanmaku" @close="danmaku = null" />
+    <MobilePlaybackDialog v-if="mobileFile" :key="mobileFile.file.id" :file="mobileFile.file" :platform="platform"
+                          @ready="links => { if (mobileFile) mobileFile.file.mobile_playback = links }"
+                          @select="selectMobileDanmaku" @web="mobileWebPlay" @close="mobileFile = null" />
+    <MediaPlayerModal :file="playerFile" :platform="platform" @mobile="playFile(playerFile)" @close="playerFile = null" />
     <FileBrowserModal :open="browserOpen" :initial-path="browserPath"
                       @close="browserOpen = false" />
 
@@ -713,4 +745,10 @@ onUnmounted(() => { mounted = false })
 .file-edit { margin-top: 8px; gap: 8px; flex-wrap: wrap; align-items: center; }
 .btn.xs { font-size: 11.5px; padding: 3px 8px; }
 .file-ops input[type=checkbox] { accent-color: var(--accent); }
+@media (max-width: 768px) {
+  .hero-info, .file { min-width: 0; max-width: 100%; }
+  .hero-info .row, .sub-meta { flex-wrap: wrap; }
+  .chapter-row .btn, .file-ops .btn { min-height: 44px; }
+  .file-edit .input { max-width: 100%; }
+}
 </style>

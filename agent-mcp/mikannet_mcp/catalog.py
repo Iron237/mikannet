@@ -31,6 +31,7 @@ TOOLS = {
     "retry_postprocess": operation("POST", "tasks/{task_id}/postprocess", "重新入队媒体探测和整理。"),
     "list_library": operation("GET", "bangumi", "列出已入库番剧及本地 bangumi_id。按作品形态 kind、year、quarter 或 unknown_date 筛选；用 library_periods 查可用时间。verify_files=false 只读数据库快照。"),
     "library_periods": operation("GET", "bangumi/periods", "列出库内首播年份、季度与番剧数，包括时间不明的记录。"),
+    "get_mobile_playback": operation("GET", "files/{file_id}/mobile-playback", "查询手机可用的原画串流、弹幕 ASS 轨与原始 XML 相对地址。无同名 XML 时后两项为空。以手机可访问的服务地址补全，不启动客户端。"),
     "get_anime": operation("GET", "bangumi/{bangumi_id}", "查询本地番剧详情。episode_type 可筛选章节大类，chapter_role 区分片头、片尾及附篇。在 episodes 中查 file_id（files[].id）。"),
     "library_calendar": operation("GET", "bangumi/calendar/week", "查看已入库番剧的一周放送情况。"),
     "discover_calendar": operation("GET", "discover/calendar", "查看当季番剧放送日历。"),

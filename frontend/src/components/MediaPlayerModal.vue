@@ -4,9 +4,10 @@ import { requestNative } from '../native'
 import Icon from './Icon.vue'
 
 const props = defineProps({
+  platform: String,
   file: { type: Object, default: null },
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'mobile'])
 const compatible = ref(false)
 const playError = ref('')
 const source = computed(() => compatible.value
@@ -36,7 +37,7 @@ function useCompatible() {
         <button class="btn icon-only" aria-label="关闭播放器" @click="emit('close')">×</button>
       </div>
 
-      <video :key="source" class="web-player" :src="source" controls autoplay
+      <video :key="source" class="web-player" :src="source" controls playsinline autoplay
              @error="playError = compatible
                ? '兼容转码启动失败，请检查文件或 ffmpeg 日志。'
                : '浏览器无法直接解码该文件，可切换兼容转码。'" />
@@ -50,7 +51,8 @@ function useCompatible() {
         <button v-if="!compatible" class="btn sm" @click="useCompatible">
           <Icon name="refresh" :size="13" /> 兼容播放
         </button>
-        <button v-if="file.play_url" class="btn sm" @click="requestNative(file.play_url)">
+        <button v-if="platform" class="btn sm" @click="emit('mobile')">手机播放器</button>
+        <button v-else-if="file.play_url" class="btn sm" @click="requestNative(file.play_url)">
           <Icon name="external" :size="13" /> 本机播放器
         </button>
       </div>
@@ -66,6 +68,7 @@ function useCompatible() {
 .player-modal { width: min(960px, calc(100vw - 28px)); }
 .player-head { margin-bottom: 12px; }
 .player-head h3 { margin: 0 0 4px; }
+.player-head > div:first-child { min-width: 0; }
 .file-name { font-size: 12px; max-width: 720px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .web-player { display: block; width: 100%; max-height: 68vh; min-height: 260px; background: #000; border-radius: 8px; }
 .player-actions { gap: 8px; margin-top: 12px; flex-wrap: wrap; }
