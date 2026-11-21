@@ -36,6 +36,13 @@ def health():
         return {"status": "degraded", "downloader": downloader.name, "error": str(e)}
 
 
+@router.get("/storage-usage")
+def get_storage_usage():
+    """下载目录内番剧视频的逻辑字节数。首次统计在后台进行，可轮询同一只读接口。"""
+    from app.services.storage_usage import storage_usage
+    return storage_usage()
+
+
 @router.get("/update/check")
 def update_check(prerelease: bool | None = None):
     """只读检查更新:当前 vs 最新、类型(none/code/full)、changelog、大小、通道。"""

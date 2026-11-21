@@ -137,6 +137,18 @@ def test_stdio_management_and_read_only(upstream):
     asyncio.run(run())
 
 
+def test_storage_usage_in_read_only_mode(upstream, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "download_root_local", tmp_path / "not-mounted")
+
+    async def run():
+        async with agent(upstream, "--read-only") as session:
+            result = await session.call_tool("storage_usage", {})
+            assert not result.isError
+            assert result.structuredContent["data"] == {"status": "unavailable"}
+
+    asyncio.run(run())
+
+
 def test_library_period_navigation(upstream, database):
     from app.models import Kind
     with database.begin() as db:

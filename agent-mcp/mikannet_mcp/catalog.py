@@ -15,6 +15,7 @@ def operation(method, path, description):
 
 TOOLS = {
     "system_version": operation("GET", "system/version", "读取运行版本与依赖版本。"),
+    "storage_usage": operation("GET", "system/storage-usage", "读取下载目录内番剧视频的文件数和逻辑字节数。scanning 时稍后再查，仅 ready 表示完整统计。"),
     "system_health": operation("GET", "system/health", "检查应用和下载器连接。"),
     "search_anime": operation("GET", "search", "按番名搜索蜜柑，获取 mikan_bangumi_id。"),
     "recommend_subgroups": operation("GET", "search/bangumi/{mikan_bangumi_id}", "比较追更与补番推荐、画质、语言和覆盖集数。release_filter 是推荐所用的分辨率与字幕语言，可用于预览和创建订阅。可分页读取 subgroups。"),

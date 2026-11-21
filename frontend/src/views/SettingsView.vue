@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api, fmtSize } from '../api'
 import Icon from '../components/Icon.vue'
+import LibraryStorageUsage from '../components/LibraryStorageUsage.vue'
 import FileBrowserModal from '../components/FileBrowserModal.vue'
 import { launch as launchNative } from '../native'
 
@@ -244,6 +245,7 @@ const stor = ref({
   nfs_options: 'vers=4,soft,timeo=30,retrans=2',
 })
 const storState = ref(null)
+const storageRevision = ref(0)
 const storMsg = ref('')
 const storBusy = ref(false)
 const fileBrowserOpen = ref(false)
@@ -328,7 +330,7 @@ async function saveStorage() {
     }
     storMsg.value = '已保存并连接'
     await loadStorage()
-  } catch (e) { storMsg.value = '失败:' + e.message } finally { storBusy.value = false }
+  } catch (e) { storMsg.value = '失败:' + e.message } finally { storBusy.value = false; storageRevision.value++ }
 }
 // 网络存储断线留下僵尸挂载导致「未连接」时,按现有配置一键重挂(不改配置)
 async function remountStorage() {
@@ -337,7 +339,7 @@ async function remountStorage() {
     await api.post('/api/setup/storage/remount', {})
     storMsg.value = '已重新挂载'
     await loadStorage()
-  } catch (e) { storMsg.value = '失败:' + e.message } finally { storBusy.value = false }
+  } catch (e) { storMsg.value = '失败:' + e.message } finally { storBusy.value = false; storageRevision.value++ }
 }
 
 // ---- 数据备份 / 迁移 ----
@@ -512,6 +514,7 @@ onMounted(() => { load(); loadStorage(); loadVersion() })
         <div class="spacer" />
         <span class="muted" style="font-size: 12px;">{{ storMsg }}</span>
       </div>
+      <LibraryStorageUsage :key="storageRevision" />
       <div class="storage-modes">
         <label :class="{ on: stor.mode === 'local' }"><input type="radio" value="local" v-model="stor.mode" />
           <Icon name="folder" :size="15" /> Windows / 本地目录</label>

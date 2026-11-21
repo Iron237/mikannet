@@ -50,6 +50,7 @@
 {"fields": {"anime": {"default": "", "maxLength": 160, "type": "string"}, "episode": {"default": "", "pattern": "^(?:[CSO]?[1-9][0-9]{0,4})?$", "type": "string"}, "file_id": {"type": "integer"}, "reference": {"default": "", "maxLength": 300, "type": "string"}}, "required": ["file_id"], "tool": "search_danmaku_sources"}
 {"fields": {"bangumi_id": {"anyOf": [{"type": "integer"}, {"type": "null"}]}, "episode_type": {"anyOf": [{"enum": ["regular", "special", "credits", "trailer", "other"], "type": "string"}, {"type": "null"}]}, "keyword": {"default": "", "type": "string"}, "source": {"type": "string"}, "source_category": {"anyOf": [{"type": "string"}, {"type": "null"}]}}, "required": ["source"], "tool": "search_releases"}
 {"fields": {"body": {"additionalProperties": false, "minProperties": 1, "properties": {"auto_dl_interval_min": {"minimum": 0, "type": "integer"}, "auto_dl_prefer_bd": {"type": "boolean"}, "auto_dl_resolution": {"enum": ["720p", "1080p", "2160p"]}, "auto_dl_sub_lang": {"enum": ["简中", "繁中", "不限"]}, "danmaku_auto_download": {"type": "boolean"}, "poll_interval_min": {"minimum": 1, "type": "integer"}}, "required": [], "type": "object"}}, "required": ["body"], "tool": "set_preferences"}
+{"fields": {}, "required": [], "tool": "storage_usage"}
 {"fields": {}, "required": [], "tool": "system_health"}
 {"fields": {}, "required": [], "tool": "system_version"}
 {"fields": {}, "required": [], "tool": "unassigned_files"}
