@@ -67,4 +67,4 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 
 ### 手机播放
 
-用 `get_mobile_playback(file_id)` 获取 `video_url`、`danmaku_stream_url`、`ass_url` 和 `xml_url`，用手机可访问的 Mikannet 服务地址补全相对路径。后三个字段为空表示没有可用的同名 XML。可调用 `auto_danmaku`，或预览并保存所选来源后再次查询。Android VLC 使用服务器实时叠加弹幕的 MP4 顺序流，退出后停止转码。iOS VLC 可单独接收原片和 ASS 链接。原片支持 HTTP Range。桌面 Agent 只查询地址，打开 App 由手机用户点击。
+用 `get_mobile_playback(file_id)` 获取 `video_url`、`danmaku_stream_url`、`ass_url` 和 `xml_url`，用手机可访问的 Mikannet 服务地址补全相对路径。后三个字段为空表示没有可用的同名 XML。可调用 `auto_danmaku`，或预览并保存所选来源后再次查询。Android 和 iOS 的 VLC 默认使用 `danmaku_stream_url`。服务器用随包中文字体将弹幕绘入 MP4，退出后停止转码。iOS 也可以选择原片加独立 ASS 轨，使用设备字体并支持拖动。原片支持 HTTP Range。桌面 Agent 只查询地址，打开 App 由手机用户点击。

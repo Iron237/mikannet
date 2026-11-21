@@ -37,6 +37,12 @@ def test_external_player_resources(tmp_path, monkeypatch):
     assert r"0:00:02.35" in track and r"\move(1280,100," in track
     assert r"\c&H0000FF&}｛＼pos(1,2)｝你好" in track
     assert r"\pos(640,10)" in track and r"\pos(640,600)" in track
+    # The container only has Latin system fonts. Loading a CJK font directory
+    # is insufficient unless the ASS style actually selects that font.
+    monkeypatch.setattr(files.mobile_playback, "embedded_stream", lambda video, track: track)
+    rendered = files.playback_mp4(1, None)
+    assert "Style: Danmaku,Droid Sans Fallback," in rendered
+    assert "Style: Danmaku,sans-serif," in track
     assert set(tmp_path.iterdir()) == {video, xml}
     xml.write_text('<!DOCTYPE i><i/>', 'utf-8')
     assert client.get(links["ass_url"]).status_code == 422

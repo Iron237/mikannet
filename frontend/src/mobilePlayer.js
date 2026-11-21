@@ -7,14 +7,14 @@ export function mobilePlatform(device = navigator) {
 
 export function mobilePlayerLink(platform, links, player = 'vlc', origin = window.location.origin) {
   if (!links?.video_url || !platform) return ''
-  const embedded = platform === 'android' && player === 'vlc' && links.danmaku_stream_url
+  const embedded = player === 'vlc' && links.danmaku_stream_url
   const video = new URL(embedded || links.video_url, origin)
   if (!['http:', 'https:'].includes(video.protocol) || video.origin !== origin) return ''
   const track = links.ass_url && new URL(links.ass_url, origin)
   if (track && track.origin !== origin) return ''
   if (platform === 'ios') {
     return 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.href) +
-      (track ? '&sub=' + encodeURIComponent(track.href) : '')
+      (!embedded && player !== 'original' && track ? '&sub=' + encodeURIComponent(track.href) : '')
   }
   const dandan = player === 'dandan'
   const options = dandan ? 'package=com.xyoye.dandanplay' : 'package=org.videolan.vlc;type=video/*'

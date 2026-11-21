@@ -38,7 +38,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Danmaku,sans-serif,34,&H00FFFFFF,&H00FFFFFF,&H00101010,&H70000000,0,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1
+Style: Danmaku,{font_family},34,&H00FFFFFF,&H00FFFFFF,&H00101010,&H70000000,0,0,0,0,100,100,0,0,1,2,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -51,7 +51,7 @@ def _timestamp(seconds: float) -> str:
     return f"{hours}:{minutes:02}:{ticks // 100:02}.{ticks % 100:02}"
 
 
-def render_ass(video: Path) -> str:
+def render_ass(video: Path, *, server_rendered: bool = False) -> str:
     path = video.with_suffix(".xml")
     if path.is_symlink() or not path.is_file():
         raise HTTPException(404, "没有可播放的同名 XML 弹幕")
@@ -75,7 +75,10 @@ def render_ass(video: Path) -> str:
         message = " ".join(message.split())[:240].translate(str.maketrans({"\\": "＼", "{": "｛", "}": "｝"}))
         events.append((at, mode, color & 0xFFFFFF, message))
 
-    lines = [_HEADER]
+    # Fontconfig on minimal images cannot discover fontsdir fonts as CJK fallbacks.
+    # Select the bundled face by family; external players use their own fonts.
+    family = "Droid Sans Fallback" if server_rendered else "sans-serif"
+    lines = [_HEADER.format(font_family=family)]
     # Scroll at a constant speed. A lane becomes free when the previous tail has entered.
     # Fixed rows and reverse scrolling have separate space to avoid crossing comments.
     pools = {1: [0.0] * 8, 4: [0.0] * 2, 5: [0.0] * 2, 6: [0.0] * 2}

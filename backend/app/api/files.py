@@ -306,7 +306,7 @@ def playback_ass(file_id: int, db: Session = Depends(get_db)):
 @router.get("/{file_id}/danmaku/playback.mp4")
 def playback_mp4(file_id: int, db: Session = Depends(get_db)):
     _, video = _video_file(file_id, db)
-    return mobile_playback.embedded_stream(video, mobile_playback.render_ass(video))
+    return mobile_playback.embedded_stream(video, mobile_playback.render_ass(video, server_rendered=True))
 
 
 @router.get("/{file_id}/danmaku/playback.xml")
