@@ -40,6 +40,7 @@ Codex CLI 也可使用 `codex mcp add mikannet -- <虚拟环境的Python绝对�
 | 区分正式与先行 | `list_library` 中 `eps_official` 是本季正式正片覆盖，`eps_preview` 是先行版覆盖，旧字段 `eps_downloaded` 保留合并计数语义。用 `get_anime` 的 `phase` 查看相应剪辑。 |
 | 查明未提交原因 | `scan_history` 的 `result.note` 解释未提交原因。`phase_candidates` 为当前阶段合格的种子数。`resource_strategy` 的 `coverage.missing` 和 `auto.missing` 都指正式缺集，`preview_numbers` 另列先行，`outside_range` 保留待核对的正片文件。 |
 | 番剧视频占用 | `storage_usage` 只读统计下载目录中可识别的视频（含旧版本和特典），按文件长度汇总，可识别的硬链接只计一次。首次返回 `status=scanning`，稍后再查。`ready` 返回 `video_bytes`（字节）、`video_count` 和 `measured_at`（Unix 秒）。完整结果缓存五分钟。`partial` 表示有条目不可读（`errors`），`unavailable` 表示目录或挂载不可用。仅使用 `ready` 作为完整用量。 |
+| 抢先追更、完结换组 | 新增连载分集订阅默认启用。对已有订阅用 `update_anime_policy` 设置 `auto_best=true`、`auto_mode="follow_archive"`。连载每分钟检查全组 RSS；完结每六小时按全季覆盖、BD 偏好、编码和修订选择收藏组。用 `scan_history` 查看 `stage`、`collection_group` 与已提交集数。 |
 | 查缺和补番 | 从 `list_library` 取本地番剧 ID，调用 `resource_strategy`；`scan_anime` 传 `body: {"mode":"review"}` 生成候选，再用 `scan_status`、`scan_history` 查看结果，`approve_scan` 批准后提交。 |
 | 单集弹幕 | `get_anime` 指定 `section: "episodes"`，从 `files[].id` 取视频 ID；调用 `auto_danmaku`。需人工选集时改用 `match_danmaku` 或 `search_danmaku`，确认后用 `save_danmaku`。凭据在 Web 设置里配置。 |
 | 多来源弹幕 | 用 `search_danmaku_sources` 传入 `file_id`，可选 `anime`、`episode` 和 B 站或动画疯原始分集页 `reference`。一次链接查询只返回对应平台和本地候选，可将同视频历次的候选一起选入预览。按 `target` 核对平台、集号、版本和时长（秒）。`target.phase=preview` 表示先行剪辑，初次查询仅尝试弹弹play 文件匹配和本地 XML。手动指定集号或链接后核对实际剪辑，整体偏移只能校正固定时间差。候选 `warnings` 提示需核对的差异，`duration_delta` 为来源时长减本地时长，`sources` 给出各平台目录状态。 |

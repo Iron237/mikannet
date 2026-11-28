@@ -24,6 +24,7 @@ const auto = computed(() => strategy.value?.auto || {})
 const modeNames = {
   fill_upgrade: '补全并升级 BD',
   fill_only: '仅补全缺集',
+  follow_archive: '抢先追更，完结换组',
   review: '只生成建议',
 }
 const selectedEpisode = computed(() =>
@@ -274,9 +275,10 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
             <small>每 {{ policy.interval_minutes }} 分钟 · {{ policy.resolution }} · {{ policy.subtitle_language }}</small></span>
         </label>
         <div class="mode-policy">
-          <span><b>自动扫描方式</b><small>决定定时扫描与“立即同步”的实际动作</small></span>
-          <select class="input" :value="auto.mode" :disabled="!!busy"
+          <span><label for="resource-scan-mode"><b>自动扫描方式</b></label><small>决定定时扫描与“立即同步”的实际动作</small></span>
+          <select id="resource-scan-mode" class="input" :value="auto.mode" :disabled="!!busy"
                   @change="changeAutoMode">
+            <option value="follow_archive">抢先追更，完结换组</option>
             <option value="fill_upgrade">补全缺集并升级 Web→BD</option>
             <option value="fill_only">仅补全缺集</option>
             <option value="review">只生成建议，确认后下载</option>
@@ -316,7 +318,8 @@ onUnmounted(() => { mounted = false; clearTimeout(timer) })
         <div v-for="row in history" :key="row.id" class="history-row">
           <span>{{ fmtTime(row.created_at) }}</span>
           <span class="tag">{{ modeNames[row.mode] || row.mode }}</span>
-          <span class="muted">{{ row.trigger === 'scheduled' ? '定时' : row.trigger === 'sync' ? '立即同步' : '手动' }}</span>
+          <span class="muted">{{ row.trigger === 'follow_tick' ? '自动追更' : row.trigger === 'scheduled' ? '定时' : row.trigger === 'sync' ? '立即同步' : '手动' }}</span>
+          <span v-if="row.result.collection_group" class="tag">收藏组 · {{ row.result.collection_group }}</span>
           <span v-if="row.result.error" class="error-text">失败:{{ row.result.error }}</span>
           <span v-else-if="row.pending" class="muted">{{ row.result.note || `待确认 ${row.pending} 个` }}</span>
           <span v-else class="muted">候选 {{ row.result.candidates ?? '—' }} · 提交 {{ row.result.submitted ?? 0 }}

@@ -15,7 +15,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import threading
+
 import anitopy
+
+# anitopy shares one mutable token buffer across parse calls.
+_anitopy_lock = threading.Lock()
 
 
 @dataclass
@@ -185,7 +190,8 @@ def _parse_rules(title: str) -> ParsedTitle:
                          is_preview=bool(_PREVIEW.search(t)))
 
     # 字幕组:先用 anitopy,后面兜底
-    ani = anitopy.parse(t) or {}
+    with _anitopy_lock:
+        ani = anitopy.parse(t) or {}
     result.group = ani.get("release_group") or (
         m.group(1) if (m := _FIRST_BRACKET.search(t)) else None)
 

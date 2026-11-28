@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from urllib.parse import urljoin
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -24,6 +25,7 @@ from app.database import db_session
 from app.models import (AutoScanLog, Bangumi, Episode, EpisodeType, Subscription, Torrent,
                         TorrentEpisode, TorrentStatus, VideoFile)
 from app.parsers.title_parser import detect_subtitle_tags, parse
+from app.services import follow_archive
 from app.services.phase import before_official_air
 from app.services.episode_numbers import canonical_episode_number, season_episode_marker
 from app.services.download_paths import media_file_exists, subscription_save_path
@@ -33,6 +35,7 @@ log = logging.getLogger(__name__)
 AUTO_SUBGROUP_ID = "auto"
 _SOURCE_RANK = {"BD": 0, "Web": 1}
 AUTO_MODES = {
+    follow_archive.MODE: "抢先追更，完结换组",
     "fill_upgrade": "补全缺集并升级 Web→BD",
     "fill_only": "仅补全缺集",
     "review": "只生成建议，确认后下载",
@@ -108,6 +111,7 @@ def _candidate(subgroup_id: str, subgroup_name: str | None, st, work_kind: str |
         "is_batch": p.is_batch, "source": p.source, "version": p.version,
         "quality": _quality_score(st.title), "size": _size_bytes(getattr(st, "size", None)),
         "pub": publication_order(getattr(st, "published", None)),
+        "published_time": follow_archive.publication_time(getattr(st, "published", None)), "resolution": p.resolution,
     }
 
 
@@ -201,7 +205,9 @@ def _submit_candidate(db: Session, sub: Subscription, c: dict) -> bool:
             existing.status == TorrentStatus.ARCHIVED
             and not any(media_file_exists(f.relative_path) for f in existing.files)
         )
-        if existing.status != TorrentStatus.SUBMIT_FAILED and not retry_missing_archive:
+        duplicate_upgrade = (c.get("collection_group") and existing.status == TorrentStatus.SKIPPED
+                             and (existing.error_message or "").startswith("重复("))
+        if existing.status != TorrentStatus.SUBMIT_FAILED and not retry_missing_archive and not duplicate_upgrade:
             return False
         if retry_missing_archive and existing.info_hash:
             from app.clients.downloader import downloader
@@ -211,21 +217,22 @@ def _submit_candidate(db: Session, sub: Subscription, c: dict) -> bool:
                 log.warning("重提 #%s 前无法解除旧任务", existing.id)
                 return False
             existing.info_hash = None
-        existing.torrent_url = c["torrent_url"]   # 修正旧的相对/坏 URL
-        existing.status = TorrentStatus.PENDING
-        existing.error_message = None
-        db.flush()
-        _submit(db, existing.subscription, existing)
-        return existing.status == TorrentStatus.DOWNLOADING
+        t = existing
+    else:
+        t = Torrent(subscription_id=sub.id, guid=c["guid"], title_raw=c["title"])
     p = parse(c["title"], work_kind=sub.bangumi.kind.value)
-    is_prev = _candidate_preview(c, sub.bangumi)
     parsed_json = p.to_dict()
+    if c.get("collection_group"):
+        parsed_json["collection_group"] = c["collection_group"]
     if "episode_number_map" in c:
         parsed_json["episode_number_map"] = c["episode_number_map"]
-    t = Torrent(subscription_id=sub.id, guid=c["guid"], title_raw=c["title"],
-                parsed_json=parsed_json, torrent_url=c["torrent_url"],
-                is_batch=c["is_batch"], version=c["version"], is_preview=is_prev,
-                status=TorrentStatus.PENDING)
+    t.parsed_json = parsed_json
+    t.torrent_url = c["torrent_url"]
+    t.is_batch = c["is_batch"]
+    t.version = c["version"]
+    t.is_preview = _candidate_preview(c, sub.bangumi)
+    t.status = TorrentStatus.PENDING
+    t.error_message = None
     db.add(t)
     db.flush()
     for n in c["episodes"]:
@@ -239,13 +246,14 @@ def _submit_candidate(db: Session, sub: Subscription, c: dict) -> bool:
         if not db.get(TorrentEpisode, (t.id, ep.id)):
             db.add(TorrentEpisode(torrent_id=t.id, episode_id=ep.id))
     db.flush()
-    emit("on_new", t)
-    _submit(db, sub, t)
+    if existing is None:
+        emit("on_new", t)
+    _submit(db, t.subscription, t)
     return t.status == TorrentStatus.DOWNLOADING
 
 
 def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
-                 do_upgrade: bool = True, submit: bool = True) -> dict:
+                 do_upgrade: bool = True, submit: bool = True, *, phased: bool = False) -> dict:
     """扫一部番剧:挑最佳源补缺集 + 升级现有源。返回结果摘要。"""
     if not bangumi.mikan_bangumi_id:
         return {"bangumi": bangumi.id, "title": bangumi.title, "reason": "no_catalog", "submitted": 0, "note": "无蜜柑 ID,跳过"}
@@ -261,18 +269,24 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
                 "submitted": 0, "note": "独立影片或未确认分集的 OVA，请按整部作品选择发布"}
     do_upgrade = do_upgrade and settings.auto_dl_prefer_bd
 
+    finished = phased and bangumi.airing_status.value == "finished"
+    subs = [s for s in bangumi.subscriptions if s.enabled and s.mikan_subgroup_id not in ("auto", "local")]
+    if phased and not subs:
+        return {"bangumi": bangumi.id, "submitted": 0, "reason": "no_subscription"}
     detail = mikan_client.get_bangumi(bangumi.mikan_bangumi_id)
     cands: list[dict] = []
     for sg in detail.subgroups:
         for st in sg.torrents:
             c = _candidate(sg.subgroup_id, sg.name, st, bangumi.kind.value)
-            if c and c["episodes"]:
+            if c and c["episodes"] and (not phased or follow_archive.accepts(c, subs, finished)):
                 cands.append(c)
     if not cands:
         return {"bangumi": bangumi.id, "title": bangumi.title, "candidates": 0,
                 "submitted": 0, "reason": "no_match", "note": "无满足偏好的源(分辨率/字幕严格)"}
 
     preview = before_official_air(bangumi.air_date)
+    if phased and preview:
+        return {"bangumi": bangumi.id, "submitted": 0, "reason": "before_broadcast"}
     summary = {"bangumi": bangumi.id, "title": bangumi.title,
                "phase": "preview" if preview else "official", "candidates": len(cands)}
     cands = [c for c in cands if _candidate_preview(c, bangumi) == preview]
@@ -281,26 +295,57 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
         return {**summary, "submitted": 0, "reason": "no_phase_match", "note": "没有符合当前阶段和偏好的资源"}
     offsets = dict(db.execute(select(Subscription.mikan_subgroup_id, Subscription.episode_offset)
                               .where(Subscription.bangumi_id == bangumi.id)).all())
-    mapped = [c for c in cands if _map_candidate(c, bangumi, offsets.get(c["subgroup_id"]) or None, preview)]
+    mapped = []
+    for c in cands:
+        offset = offsets.get(c["subgroup_id"]) or None
+        # A season starting at 26 with 12 episodes has two disjoint numbering ranges.
+        start = bangumi.ep_start or 1
+        if (phased and not preview and offset is None and bangumi.eps_total and start > bangumi.eps_total
+                and max(c["episodes"]) <= bangumi.eps_total):
+            offset = 1 - start
+        if _map_candidate(c, bangumi, offset, preview):
+            mapped.append(c)
     summary["unmapped_candidates"] = len(cands) - len(mapped)
     if not mapped:
         return {**summary, "submitted": 0, "reason": "episode_range", "note": "候选集号与本季范围不符，需核对分季和集号偏移"}
     cands = mapped
-    # 已下过的 guid 不重复下
-    # 排除已处理过的 guid:SKIPPED 也算(过滤/手动删/坏种 → 不该再被选中,否则贪心占了集却
-    # 在 _submit_candidate 被跳过 → 漏下);仅 SUBMIT_FAILED 留待重试
-    handled = db.execute(
-        select(Torrent).join(Subscription).where(
-            Subscription.bangumi_id == bangumi.id,
-            Torrent.status != TorrentStatus.SUBMIT_FAILED)
-        ).scalars().all()
-    have = {
-        torrent.guid for torrent in handled
-        if not (torrent.status == TorrentStatus.ARCHIVED
-                and not any(media_file_exists(f.relative_path)
-                            for f in torrent.files))
-    }
-    cands = [c for c in cands if c["guid"] not in have]
+    handled = db.scalars(select(Torrent).join(Subscription).where(
+        Subscription.bangumi_id == bangumi.id)).all()
+    have = {t.guid for t in handled if t.status != TorrentStatus.SUBMIT_FAILED and not (t.status == TorrentStatus.ARCHIVED
+            and not any(media_file_exists(f.relative_path) for f in t.files))}
+    if phased:
+        rejected = {follow_archive.release_key(t.guid) for t in handled
+                    if t.status in (TorrentStatus.DOWNLOAD_ERROR, TorrentStatus.SKIPPED)
+                    and not (finished and t.status == TorrentStatus.SKIPPED and (t.error_message or "").startswith("重复("))}
+        cands = [c for c in cands if follow_archive.release_key(c["guid"]) not in rejected]
+    archive_needed = None
+    if phased:
+        summary["stage"] = "collection" if finished else "following"
+        target = follow_archive.collection_group(cands, bangumi, settings.auto_dl_prefer_bd) if finished and not preview else None
+        if target:
+            cands = [c for c in cands if c["subgroup_id"] == target]
+            archive_needed = follow_archive.collection_needed(db, bangumi, cands, target, apply=submit)
+            summary["collection_group"] = cands[0]["subgroup_name"]
+            for c in cands:
+                c["collection_group"] = target
+        elif not finished:
+            cands = [c for c in cands if not c["is_batch"] and len(c["episodes"]) == 1]
+    if phased:
+        by_key = {follow_archive.release_key(t.guid): t for t in handled}
+        eligible = []
+        for c in cands:
+            old = by_key.get(follow_archive.release_key(c["guid"]))
+            if old:
+                c["guid"] = old.guid
+                if not (finished and old.status == TorrentStatus.SKIPPED and (old.error_message or "").startswith("重复(")):
+                    if old.guid in have:
+                        continue
+            else:
+                c["guid"] = urljoin(mikan_client.base, c["guid"])
+            eligible.append(c)
+        cands = eligible
+    else:
+        cands = [c for c in cands if c["guid"] not in have]
     if not cands:
         return {**summary, "submitted": 0, "reason": "already_handled", "note": "本阶段合格种子均已有任务或跳过记录"}
 
@@ -312,7 +357,7 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
     if do_upgrade:
         upgrades = {ep for c in cands if c["source"] == "BD" for ep in c["episodes"]
                     if ep in cur and cur[ep] > _source_rank("BD")}
-    needed = (needed | upgrades) - reserved
+    needed = ((archive_needed & universe) if archive_needed is not None else (needed | upgrades)) - reserved
     if not needed:
         queued = sorted(reserved & universe)
         return {**summary, "submitted": 0, "queued_episodes": queued,
@@ -333,9 +378,9 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
             new = eps & remaining
             if c["source"] != "BD":
                 new -= upgrades
-            if not new or len(eps & covered) > len(new):
+            if not new or (phased and eps & reserved) or (archive_needed is None and len(eps & covered) > len(new)):
                 continue
-            rank = _source_rank(c["source"])
+            rank = 0 if phased and not finished else _source_rank(c["source"])
             usable.append((c, new, rank))
             for ep in new:
                 best_rank[ep] = min(best_rank.get(ep, rank), rank)
@@ -347,6 +392,9 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
             group_coverage[c["subgroup_id"]].update(new)
         def priority(option):
             release, new_episodes = option
+            if phased and not finished:
+                stamp = release["published_time"]
+                return (-(stamp if stamp is not None else float("inf")), release["quality"], release["guid"])
             return (len(group_coverage[release["subgroup_id"]]), release["quality"], len(new_episodes),
                     release["version"], release["pub"], release["size"], release["guid"])
 
@@ -358,7 +406,14 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
     submitted = 0
     if submit and selected:
         sub = _auto_sub(db, bangumi)
-        submitted = sum(1 for c in selected if _submit_candidate(db, sub, c))
+        for c in selected:
+            if phased:
+                db.refresh(bangumi, ["auto_download_disabled"])
+                if bangumi.auto_download_disabled:
+                    break
+            submitted += int(_submit_candidate(db, sub, c))
+            if phased:
+                db.commit()  # Preserve accepted tasks if a later episode fails.
     db.flush()
     gaps = sorted(remaining)   # 仍缺、但只有「会重复已有集的大合集」能补 → 按去重策略未下,显式留痕
     pending = len(selected) if not submit else 0
@@ -386,41 +441,67 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
     return result
 
 
+_busy_titles: set[int] = set()
+
+
+def _run_one(bid, mode, trigger):
+    with _scan_gate:
+        if bid in _busy_titles:
+            return None
+        _busy_titles.add(bid)
+    try:
+        with db_session() as db:
+            b = db.get(Bangumi, bid)
+            if not b:
+                return None
+            if trigger != "follow_tick":
+                state["current"] = b.title
+            scan_mode = normalize_mode(mode or b.auto_mode)
+            do_upgrade = scan_mode in ("fill_upgrade", "review")
+            submit = scan_mode != "review"
+            try:
+                if trigger == "follow_tick" and (not b.auto_best or b.auto_mode != follow_archive.MODE):
+                    return None
+                if scan_mode == follow_archive.MODE:
+                    r = scan_bangumi(db, b, True, False, phased=True)
+                else:
+                    r = scan_bangumi(db, b, True, do_upgrade, submit=submit)
+            except Exception as e:  # noqa: BLE001 — 单部失败不拖垮整批
+                db.rollback()
+                log.exception("智能扫描 #%s 失败", bid)
+                r = {"bangumi": bid, "error": str(e)}
+            if scan_mode == follow_archive.MODE:
+                r.setdefault("stage", "collection" if b.airing_status.value == "finished" else "following")
+            proposals = r.pop("_proposals", [])
+            r["mode"] = scan_mode
+            r["trigger"] = trigger
+            # 摘要落库:详情页「智能下载状态」卡展示上次扫描时间与结果
+            changed = b.auto_scan_result != r
+            b.auto_scan_at = datetime.now(timezone.utc)
+            # picked 体积很小且是用户最需要的解释信息,持久化后重启也能追溯选择结果。
+            b.auto_scan_result = r
+            log_result = dict(r)
+            if proposals:
+                log_result["proposals"] = proposals
+            if trigger != "follow_tick" or changed or r.get("submitted"):
+                db.add(AutoScanLog(bangumi_id=b.id, mode=scan_mode, trigger=trigger, result_json=log_result))
+            return r
+    finally:
+        with _scan_gate:
+            _busy_titles.discard(bid)
+
+
 def run_scan(bangumi_ids: list[int], mode: str | None = None,
              trigger: str = "manual") -> None:
     state.update(running=True, phase="智能扫描", done=0, total=len(bangumi_ids),
                  current="", current_id=None, result=[], error=None)
     try:
         for bid in bangumi_ids:
-            with db_session() as db:
-                b = db.get(Bangumi, bid)
-                if not b:
-                    state["done"] += 1
-                    continue
-                state["current"] = b.title
-                state["current_id"] = b.id
-                scan_mode = normalize_mode(mode or b.auto_mode)
-                do_upgrade = scan_mode in ("fill_upgrade", "review")
-                submit = scan_mode != "review"
-                try:
-                    r = scan_bangumi(db, b, True, do_upgrade, submit=submit)
-                except Exception as e:  # noqa: BLE001 — 单部失败不拖垮整批
-                    log.exception("智能扫描 #%s 失败", bid)
-                    r = {"bangumi": bid, "error": str(e)}
-                proposals = r.pop("_proposals", [])
-                r["mode"] = scan_mode
-                r["trigger"] = trigger
-                # 摘要落库:详情页「智能下载状态」卡展示上次扫描时间与结果
-                b.auto_scan_at = datetime.now(timezone.utc)
-                # picked 体积很小且是用户最需要的解释信息,持久化后重启也能追溯选择结果。
-                b.auto_scan_result = r
-                log_result = dict(r)
-                if proposals:
-                    log_result["proposals"] = proposals
-                db.add(AutoScanLog(
-                    bangumi_id=b.id, mode=scan_mode, trigger=trigger,
-                    result_json=log_result))
-            state["result"].append(r)
+            state["current_id"] = bid
+            r = _run_one(bid, mode, trigger)
+            if r:
+                state["current"] = r.get("title", "")
+                state["result"].append(r)
             state["done"] += 1
     except Exception as e:  # noqa: BLE001
         state["error"] = str(e)
@@ -443,13 +524,50 @@ def start_scan(bangumi_ids: list[int], mode: str | None = None,
     return True
 
 
+# The feed is lightweight. Open the full catalogue on a change or a periodic retry.
+_feed_signatures = {}
+
+
+def scan_following() -> None:
+    with db_session() as db:
+        shows = db.scalars(select(Bangumi).where(
+            Bangumi.auto_best.is_(True), Bangumi.auto_mode == follow_archive.MODE,
+            Bangumi.auto_download_disabled.is_(False), Bangumi.mikan_bangumi_id.isnot(None),
+            Bangumi.subscriptions.any(Subscription.enabled.is_(True) &
+                                      Subscription.mikan_subgroup_id.notin_(("auto", "local"))))).all()
+        due = []
+        signatures = {}
+        now = datetime.now(timezone.utc).timestamp()
+        for show in shows:
+            last = show.auto_scan_result or {}
+            age = now - show.auto_scan_at.replace(tzinfo=timezone.utc).timestamp() if show.auto_scan_at else float("inf")
+            if show.airing_status.value == "finished":
+                if last.get("stage") != "collection" or age >= 21600:
+                    due.append(show.id)
+                continue
+            try:
+                items = mikan_client.fetch_rss_url(f"{mikan_client.base}/RSS/Bangumi?bangumiId={show.mikan_bangumi_id}")
+                signature = frozenset(item.guid for item in items)
+                if (_feed_signatures.get(show.id) != signature or age >= 900 or last.get("error")
+                        or last.get("reason") in ("not_accepted", "storage_unavailable")):
+                    due.append(show.id)
+                    signatures[show.id] = signature
+            except Exception:
+                log.warning("全组 RSS 暂不可用 #%s，改查作品页", show.id)
+                due.append(show.id)
+    for bid in due:
+        result = _run_one(bid, follow_archive.MODE, "follow_tick")
+        if result and not result.get("error") and bid in signatures:
+            _feed_signatures[bid] = signatures[bid]
+
+
 def scan_auto_all() -> None:
     """定期任务:扫所有开启智能下载的番剧(补全 + 升级)。手动扫描进行中则跳过。"""
     if state["running"]:
         return
     with db_session() as db:
         ids = db.execute(select(Bangumi.id).where(
-            Bangumi.auto_best.is_(True),
+            Bangumi.auto_best.is_(True), Bangumi.auto_mode != follow_archive.MODE,
             Bangumi.auto_download_disabled.is_(False),
             Bangumi.mikan_bangumi_id.isnot(None))).scalars().all()
     if ids:

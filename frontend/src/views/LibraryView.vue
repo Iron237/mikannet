@@ -498,6 +498,7 @@ onUnmounted(() => {
         <label class="mode-field">
           <span>执行方式</span>
           <select v-model="autoMode" class="input">
+            <option value="follow_archive">抢先追更，完结换组</option>
             <option value="fill_upgrade">补全缺集并升级 Web→BD</option>
             <option value="fill_only">仅补全缺集，不替换现有版本</option>
             <option value="review">只生成建议，确认后下载</option>

@@ -41,6 +41,8 @@ def create_subscription(payload: SubscriptionCreate, background: BackgroundTasks
     if existing:
         raise HTTPException(409, "该番剧+字幕组的订阅已存在")
 
+    from app.services.follow_archive import enable_for_new_subscription
+    enable_for_new_subscription(db, bangumi)
     sub = Subscription(
         bangumi_id=bangumi.id,
         mikan_subgroup_id=payload.mikan_subgroup_id,

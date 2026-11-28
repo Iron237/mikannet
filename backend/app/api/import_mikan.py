@@ -63,6 +63,8 @@ def _import_job(rss_url: str, backfill: bool) -> None:
                     pass
                 subgroup_name = next((g.name for g in (detail.subgroups if detail else [])
                                       if g.subgroup_id == subgroup_id), None)
+                from app.services.follow_archive import enable_for_new_subscription
+                enable_for_new_subscription(db, bangumi)
                 sub = Subscription(
                     bangumi_id=bangumi.id, mikan_subgroup_id=subgroup_id,
                     subgroup_name=subgroup_name, backfill=backfill,

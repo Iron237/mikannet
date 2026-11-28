@@ -76,6 +76,8 @@ def _storage_watchdog_job() -> None:
 
 
 def start() -> None:
+    from app.services.auto_best import scan_following
+    scheduler.add_job(scan_following, "interval", minutes=1, id="follow_releases", coalesce=True, max_instances=1)
     scheduler.add_job(_rss_job, "interval", minutes=settings.poll_interval_min,
                       id="rss_poll", coalesce=True, max_instances=1)
     scheduler.add_job(_drain_completed_job, "interval", minutes=5,

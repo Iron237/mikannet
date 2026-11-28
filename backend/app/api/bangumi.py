@@ -766,7 +766,7 @@ def auto_scan(payload: dict, db: Session = Depends(get_db)):
         raise HTTPException(400, "没有选择番剧")
     mode = str(payload.get("mode") or "fill_upgrade").strip().lower()
     if mode not in auto_best.AUTO_MODES:
-        raise HTTPException(400, "mode 非法(fill_upgrade/fill_only/review)")
+        raise HTTPException(400, "mode 非法(follow_archive/fill_upgrade/fill_only/review)")
     if payload.get("enable_auto"):
         for bid in ids:
             b = db.get(Bangumi, bid)
@@ -1258,7 +1258,7 @@ def resource_strategy(bangumi_id: int, db: Session = Depends(get_db)):
             "subtitle_language": settings.auto_dl_sub_lang,
             "upgrade_to_bd": bool(settings.auto_dl_prefer_bd),
             "auto_mode": auto_best.normalize_mode(b.auto_mode),
-            "interval_minutes": settings.auto_dl_interval_min,
+            "interval_minutes": ((360 if b.airing_status.value == "finished" else 1) if b.auto_mode == "follow_archive" else settings.auto_dl_interval_min),
         },
     }
 
@@ -1405,7 +1405,7 @@ def update_bangumi(bangumi_id: int, payload: dict, db: Session = Depends(get_db)
         from app.services.auto_best import AUTO_MODES
         mode = str(payload["auto_mode"]).strip().lower()
         if mode not in AUTO_MODES:
-            raise HTTPException(400, "auto_mode 非法(fill_upgrade/fill_only/review)")
+            raise HTTPException(400, "auto_mode 非法(follow_archive/fill_upgrade/fill_only/review)")
         b.auto_mode = mode
     if "bd_owned" in payload:
         b.bd_owned = bool(payload["bd_owned"])
@@ -1542,7 +1542,7 @@ def auto_scan_one(bangumi_id: int, payload: dict | None = None,
         raise HTTPException(400, "该番剧无蜜柑 ID(本地导入),无法扫描线上源")
     mode = str((payload or {}).get("mode") or b.auto_mode or "fill_upgrade").strip().lower()
     if mode not in auto_best.AUTO_MODES:
-        raise HTTPException(400, "mode 非法(fill_upgrade/fill_only/review)")
+        raise HTTPException(400, "mode 非法(follow_archive/fill_upgrade/fill_only/review)")
     if not auto_best.start_scan([bangumi_id], mode=mode, trigger="manual"):
         raise HTTPException(409, "已有智能扫描在进行中")
     return {"started": True, "mode": mode}

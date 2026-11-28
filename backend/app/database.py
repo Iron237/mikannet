@@ -107,6 +107,7 @@ def _migrate_columns() -> None:
                     ("auto_best", "BOOLEAN DEFAULT 0"),
                     ("kind_manual", "BOOLEAN DEFAULT 0"),
                     ("auto_mode", "VARCHAR(24) DEFAULT 'fill_upgrade'"),
+                    ("collection_group_id", "VARCHAR(64)"),
                     ("auto_scan_at", "DATETIME"),          # 上次智能扫描时间
                     ("auto_scan_result", "JSON"),          # 上次扫描摘要(状态卡)
                     ("bd_owned", "BOOLEAN DEFAULT 0"),

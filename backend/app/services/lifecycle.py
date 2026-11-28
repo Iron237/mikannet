@@ -86,6 +86,8 @@ def finalize_complete(db: Session, b: Bangumi) -> bool:
     且各自有独立的正式 BD 实盘替代。下载器不可达时保留记录以供重试。
     返回是否执行了收尾动作(用于幂等:无动作即已收尾过)。
     """
+    if b.auto_mode == "follow_archive":
+        return False
     replacements = _complete_bd_files(db, b)
     if not replacements:
         return False

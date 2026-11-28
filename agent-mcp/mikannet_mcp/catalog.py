@@ -109,7 +109,7 @@ BODIES = {
     "assign_file": body({"episode_number": {"type": "number", "minimum": 0},
                          "type": {"enum": ["regular", "special", "credits", "trailer", "other", "opening", "ending", "mad", "bonus_ova", "bonus_movie"]}}),
     "update_anime_policy": body({"kind": {"enum": ["tv", "web", "movie", "ova", "auto"]}, "auto_best": BOOL, "auto_download_disabled": BOOL,
-                                 "auto_mode": {"enum": ["review", "fill_only", "fill_upgrade"]},
+                                 "auto_mode": {"enum": ["review", "fill_only", "fill_upgrade", "follow_archive"]},
                                  "ep_start": {"type": "integer", "minimum": 1},
                                  "season_number": {"type": "integer", "minimum": 1}}),
     "update_subscription": body({
@@ -119,5 +119,5 @@ BODIES = {
         "release_filter": {"anyOf": [RELEASE_FILTER, {"type": "null"}]}}),
     "replace_subscription_source": body({
         "mikan_subgroup_id": {"type": "string", "minLength": 1}, "subgroup_name": TEXT}, ["mikan_subgroup_id"]),
-    "scan_anime": body({"mode": {"enum": ["review", "fill_only", "fill_upgrade"]}}, ["mode"]),
+    "scan_anime": body({"mode": {"enum": ["review", "fill_only", "fill_upgrade", "follow_archive"]}}, ["mode"]),
 }

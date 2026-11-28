@@ -91,6 +91,7 @@ class Bangumi(Base):
     auto_best: Mapped[bool] = mapped_column(Boolean, default=False)
     # fill_upgrade=补缺并升级 Web→BD;fill_only=只补缺;review=只生成待确认建议。
     auto_mode: Mapped[str] = mapped_column(String(24), default="fill_upgrade")
+    collection_group_id: Mapped[str | None] = mapped_column(String(64))
     auto_scan_at: Mapped[datetime | None] = mapped_column(DateTime)   # 上次智能扫描时间
     auto_scan_result: Mapped[dict | None] = mapped_column(JSON)       # 上次扫描摘要(详情页状态卡)
     # 收藏属性:是否拥有原盘。下载策略与收藏解耦,由 auto_download_disabled 单独控制。

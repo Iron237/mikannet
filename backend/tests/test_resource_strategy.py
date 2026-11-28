@@ -409,3 +409,59 @@ def test_old_review_does_not_submit_a_special_batch(db, monkeypatch):
     db.flush()
     monkeypatch.setattr(auto_best, "_submit_candidate", lambda *_: pytest.fail("特典被提交为正片"))
     assert bangumi_api.approve_auto_review(show.id, row.id, db)["submitted"] == 0
+
+
+def test_follow_then_archive_with_season_relative_releases(db, tmp_path, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from app.models import AiringStatus
+    from app.services import postprocess, rss_engine, follow_archive
+
+    monkeypatch.setattr(settings, "download_root_local", tmp_path)
+    monkeypatch.setattr(settings, "storage_mode", "local")
+    show = Bangumi(title="测试 第二季", mikan_bangumi_id=411, ep_start=26, eps_total=2,
+                   air_date="2026-01-01", airing_status=AiringStatus.AIRING)
+    db.add(show)
+    db.flush()
+    follow_archive.enable_for_new_subscription(db, show)
+    assert show.auto_best and show.auto_mode == "follow_archive"
+    _sub(db, show)
+    groups = []
+    def group(name, day, encoding, nums):
+        releases = [SimpleNamespace(title=f"[{name}] 测试 [0{ep}][WebRip 1080p {encoding}][简繁内封]",
+                                    torrent_url=f"/{name}{ep}.torrent", episode_url=f"/Home/Episode/{name}{ep}",
+                                    size="1 GB", published=f"2026/01/{day:02} 12:30") for ep in nums]
+        return SimpleNamespace(name=name, subgroup_id=name, torrents=releases)
+    groups.extend([group("fast", 15, "AVC", [1,2]), group("collection", 18, "HEVC 10bit", [1,2])])
+    monkeypatch.setattr(auto_best.mikan_client, "get_bangumi", lambda _: SimpleNamespace(subgroups=groups))
+    monkeypatch.setattr(rss_engine, "_submit", lambda db, sub, torrent: setattr(torrent, "status", TorrentStatus.DOWNLOADING))
+    def scan():
+        return auto_best.scan_bangumi(db, show, do_upgrade=False, phased=True)
+
+    result = scan()
+    assert result["submitted"] == 2 and result["needed"] == [26, 27], result
+    assert all("fast" in pick["title"] for pick in result["picked"])
+    assert scan()["submitted"] == 0
+    def archive(t, size):
+        t.status = TorrentStatus.ARCHIVED
+        ep = db.query(TorrentEpisode).filter_by(torrent_id=t.id).one()
+        filename = f"{t.id}.mkv"
+        (tmp_path / filename).write_bytes(b"video")
+        vf = VideoFile(torrent_id=t.id, episode_id=ep.episode_id, relative_path=filename,
+                       size=size, source="Web", probed_at=datetime.now(), is_active=True)
+        db.add(vf)
+        db.flush()
+        postprocess._apply_version_switch(db, ep.episode_id)
+        return vf
+    originals = [archive(t, 1000) for t in db.query(Torrent).all()]
+    originals[0].is_preferred = True
+    db.flush()
+    assert scan()["submitted"] == 0
+    show.airing_status = AiringStatus.FINISHED
+    result = scan()
+    assert result["collection_group"] == "collection" and result["submitted"] == 1
+    assert all(f.is_active for f in originals)
+    replacement = archive(db.query(Torrent).filter_by(status=TorrentStatus.DOWNLOADING).one(), 300)
+    assert replacement.is_active and originals[0].is_active
+    assert not next(f for f in originals if f.episode_id == replacement.episode_id).is_active
+    assert scan()["submitted"] == 0

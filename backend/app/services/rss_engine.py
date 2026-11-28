@@ -252,6 +252,9 @@ def _retry_skipped(db: Session, sub: Subscription, baseline: set[str]) -> Iterat
         parsed = ParsedTitle.from_dict(t.parsed_json or {})
         if t.guid in (sub.blocked_guids or []):
             continue
+        if (sub.bangumi.auto_best and sub.bangumi.auto_mode == "follow_archive" and parsed.ep_type == "regular"
+                and not t.is_preview and t.guid not in (sub.pinned_guids or [])):
+            continue
         if t.guid in (sub.pinned_guids or []):
             ok = True
         else:
@@ -333,6 +336,10 @@ def poll_subscription(db: Session, sub: Subscription, backfill: bool | None = No
     for item in candidates:
         if item.guid in known:
             continue
+        if sub.bangumi.auto_best and sub.bangumi.auto_mode == "follow_archive" and item.guid not in (sub.pinned_guids or []):
+            parsed = parse(item.title, work_kind=sub.bangumi.kind.value)
+            if parsed.ep_type == "regular" and not _is_preview(sub, parsed, item.published_at):
+                continue  # Formal episodes have one cross-group submission owner.
         t = process_item(db, sub, item)
         if t is None:
             continue

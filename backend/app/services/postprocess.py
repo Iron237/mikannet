@@ -133,7 +133,17 @@ def _apply_version_switch(db: Session, episode_id: int) -> None:
         group = [f for f in files if bool(f.torrent.is_preview) is phase]
         if not group:
             continue
-        best = min(group, key=_file_quality)
+        show = episode.bangumi if episode else None
+        if show and show.auto_mode == "follow_archive" and show.collection_group_id and not phase:
+            from app.services.download_paths import media_file_exists
+            verified = [f for f in group if f.probed_at and media_file_exists(f.relative_path)]
+            def archive_quality(f):
+                manual, *quality = _file_quality(f)
+                target = (f.torrent.parsed_json or {}).get("collection_group") == show.collection_group_id
+                return (manual, not target, *quality)
+            best = min(verified or group, key=archive_quality)
+        else:
+            best = min(group, key=_file_quality)
         for f in group:
             f.is_active = f is best
     db.flush()
