@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.models import AiringStatus, Episode, EpisodeType, Subscription, Torrent, VideoFile
 from app.parsers.title_parser import detect_subtitle_tags
 from app.services.download_paths import media_file_exists
-from app.services.subgroup_recommendation import matches_language, matches_release_filter
+from app.services.subgroup_recommendation import matches_language, matches_release_filter, preferred_release_filter
 
 MODE = "follow_archive"
 
@@ -26,18 +26,18 @@ def release_key(guid):
     return urlsplit(guid).path.rstrip("/")
 
 
-def accepts(candidate, subscriptions, finished):
+def matching_subscription(candidate, subscriptions, finished):
     key = release_key(candidate["guid"])
     if any(key == release_key(guid) for s in subscriptions for guid in s.blocked_guids or []):
-        return False
+        return None
     title = candidate["title"].casefold()
     tags = detect_subtitle_tags(title)
-    for sub in subscriptions:
+    for sub in sorted(subscriptions, key=lambda s: (s.mikan_subgroup_id != candidate["subgroup_id"], s.id)):
         if sub.exclude_batch and candidate["is_batch"] and not finished:
             continue
         if any(word.casefold() in title for word in sub.exclude_keywords or []):
             continue
-        if sub.release_filter and not matches_release_filter(candidate["resolution"], tags, sub.release_filter):
+        if not matches_release_filter(candidate["resolution"], tags, sub.release_filter or preferred_release_filter()):
             continue
         if not all(matches_language(tags, word) if word in ("简中", "繁中") else word.casefold() in title
                    for word in sub.include_keywords or []):
@@ -47,8 +47,8 @@ def accepts(candidate, subscriptions, finished):
             created = sub.created_at.replace(tzinfo=timezone.utc).timestamp()
             if published is None or published <= created:
                 continue
-        return True
-    return False
+        return sub
+    return None
 
 
 def publication_time(raw):

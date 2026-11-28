@@ -388,7 +388,7 @@ def test_large_overlapping_bd_batch_leaves_room_for_web_single(db, monkeypatch):
     db.flush()
     def candidate(guid, source, episodes):
         return dict(guid=guid, source=source, episodes=episodes, subgroup_id=source,
-                    preview_label=False, title=guid, pub=20260101, quality=0, version=1, size=0)
+                    preview_label=False, title=guid+" [简中]", resolution="1080p", pub=20260101, quality=0, version=1, size=0)
     releases = [candidate("BD-pack", "BD", [1, 2, 3, 4]), candidate("web-single", "Web", [4])]
     group = SimpleNamespace(subgroup_id="test", name="test", torrents=releases)
     monkeypatch.setattr(auto_best.mikan_client, "get_bangumi", lambda _: SimpleNamespace(subgroups=[group]))
@@ -425,7 +425,9 @@ def test_follow_then_archive_with_season_relative_releases(db, tmp_path, monkeyp
     db.flush()
     follow_archive.enable_for_new_subscription(db, show)
     assert show.auto_best and show.auto_mode == "follow_archive"
-    _sub(db, show)
+    owner = _sub(db, show)
+    owner.release_filter = {"resolution": "1080p", "subtitle_language": "简中"}
+    monkeypatch.setattr(settings, "auto_dl_resolution", "720p")
     groups = []
     def group(name, day, encoding, nums):
         releases = [SimpleNamespace(title=f"[{name}] 测试 [0{ep}][WebRip 1080p {encoding}][简繁内封]",
@@ -453,6 +455,7 @@ def test_follow_then_archive_with_season_relative_releases(db, tmp_path, monkeyp
         db.flush()
         postprocess._apply_version_switch(db, ep.episode_id)
         return vf
+    assert all(t.subscription_id == owner.id for t in db.query(Torrent).all())
     originals = [archive(t, 1000) for t in db.query(Torrent).all()]
     originals[0].is_preferred = True
     db.flush()

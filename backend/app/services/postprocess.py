@@ -141,7 +141,11 @@ def _apply_version_switch(db: Session, episode_id: int) -> None:
                 manual, *quality = _file_quality(f)
                 target = (f.torrent.parsed_json or {}).get("collection_group") == show.collection_group_id
                 return (manual, not target, *quality)
-            best = min(verified or group, key=archive_quality)
+            if verified:
+                best = min(verified, key=archive_quality)
+            else:
+                available = [f for f in group if f.is_active and media_file_exists(f.relative_path)]
+                best = min(available or group, key=lambda f: (not f.is_preferred, f.id))
         else:
             best = min(group, key=_file_quality)
         for f in group:

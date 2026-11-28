@@ -88,7 +88,7 @@ def _quality_score(title: str) -> int:
 
 
 def _candidate(subgroup_id: str, subgroup_name: str | None, st, work_kind: str | None = None) -> dict | None:
-    """字幕组种子 → 候选(严格过滤:分辨率必须等于目标 + 含偏好字幕);不合格返回 None。"""
+    """把字幕组发布解析为正片候选，交由调用方匹配订阅偏好。"""
     if not st.torrent_url:
         return None
     p = parse(st.title, work_kind=work_kind)
@@ -96,8 +96,6 @@ def _candidate(subgroup_id: str, subgroup_name: str | None, st, work_kind: str |
     if p.ep_type != "regular":
         return None
     if not p.episodes and not p.is_batch:
-        return None
-    if not matches_release_filter(p.resolution, detect_subtitle_tags(st.title), preferred_release_filter()):
         return None
     # 番剧页给的是相对链接(/Download/...torrent)→ 存成绝对 URL
     url = st.torrent_url
@@ -278,8 +276,16 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
     for sg in detail.subgroups:
         for st in sg.torrents:
             c = _candidate(sg.subgroup_id, sg.name, st, bangumi.kind.value)
-            if c and c["episodes"] and (not phased or follow_archive.accepts(c, subs, finished)):
-                cands.append(c)
+            if not c or not c["episodes"]:
+                continue
+            if phased:
+                owner = follow_archive.matching_subscription(c, subs, finished)
+                if not owner:
+                    continue
+                c["subscription_id"] = owner.id
+            elif not matches_release_filter(c["resolution"], detect_subtitle_tags(c["title"]), preferred_release_filter()):
+                continue
+            cands.append(c)
     if not cands:
         return {"bangumi": bangumi.id, "title": bangumi.title, "candidates": 0,
                 "submitted": 0, "reason": "no_match", "note": "无满足偏好的源(分辨率/字幕严格)"}
@@ -405,12 +411,15 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
 
     submitted = 0
     if submit and selected:
-        sub = _auto_sub(db, bangumi)
+        sub = None if phased else _auto_sub(db, bangumi)
         for c in selected:
             if phased:
                 db.refresh(bangumi, ["auto_download_disabled"])
                 if bangumi.auto_download_disabled:
                     break
+                sub = db.get(Subscription, c["subscription_id"], populate_existing=True)
+                if not sub or not sub.enabled:
+                    continue
             submitted += int(_submit_candidate(db, sub, c))
             if phased:
                 db.commit()  # Preserve accepted tasks if a later episode fails.
