@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import scheduler
 from app._version import VERSION
+from app.api import journal
 from app.api import (backup, bangumi, bd, config, discover, files, import_mikan, launch,
                      logs, native_player, nipaplay, notifications, search, setup, subscriptions, system, tasks, ws)
 from app.clients.downloader import downloader
@@ -64,6 +65,7 @@ async def _updating_guard(request: Request, call_next):
 
 
 app.include_router(subscriptions.router)
+app.include_router(journal.router)
 app.include_router(tasks.router)
 app.include_router(system.router)
 app.include_router(search.router)

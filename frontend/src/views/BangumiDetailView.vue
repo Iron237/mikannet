@@ -11,6 +11,7 @@ import BdImportWizard from '../components/BdImportWizard.vue'
 import SubscribeWizard from '../components/SubscribeWizard.vue'
 import EditSubscriptionModal from '../components/EditSubscriptionModal.vue'
 import ChangeSourceModal from '../components/ChangeSourceModal.vue'
+import WatchRecord from '../components/WatchRecord.vue'
 import ResourceStrategyCard from '../components/ResourceStrategyCard.vue'
 import DanmakuInventory from '../components/DanmakuInventory.vue'
 import DanmakuDialog from '../components/DanmakuDialog.vue'
@@ -382,6 +383,7 @@ onUnmounted(() => { mounted = false })
       </div>
       <MobileWatchPanel v-show="!managing" :key="b.id + '-' + b.phase" :bangumi="b" :episode-file="episodeFile"
                         :episode-title="epTitle" :switching="phase !== b.phase" @phase="switchPhase" @play="playFile" />
+      <WatchRecord :key="b.id" :id="b.id" :total="b.eps_total" />
     </div>
     <template v-if="!compact || managementOpened">
     <div v-show="!compact || managing" class="hero" :style="b.backdrop ? { backgroundImage: `url(${b.backdrop})` } : {}">
@@ -457,6 +459,7 @@ onUnmounted(() => { mounted = false })
         </template>
       </div>
 
+      <WatchRecord v-if="!compact" :key="b.id" :id="b.id" :total="b.eps_total" />
       <ResourceStrategyCard ref="resourceCard" :bangumi="b"
                             @add-subscription="showWizard = true"
                             @change-source="changeSub = $event"

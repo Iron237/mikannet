@@ -1,22 +1,26 @@
 """订阅 CRUD(P1:直接传 Mikan ID;P2 升级为搜索向导)。"""
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import ValidationError
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from typing import Annotated, Literal
 
-from app.config import settings
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from pydantic import ValidationError
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, joinedload, load_only
+
+from app.api.removal import BatchDelete, remove_tasks, remove_local
 from app.database import db_session, get_db
 from app.models import Bangumi, Subscription, Torrent, TorrentEpisode, VideoFile
 from app.schemas import SubscriptionCreate, SubscriptionOut, SubscriptionReleaseFilter
+from app.services.cadence import cadence, coverage
 from app.services.download_paths import subscription_save_path
 
 router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
+
 
 def _poll_in_background(subscription_id: int) -> None:
     from app.services.rss_engine import safe_poll
     with db_session() as db:
         sub = db.get(Subscription, subscription_id)
-        if sub:
+        if sub and sub.poll_mode != "sleep":
             safe_poll(db, sub)
 
 
@@ -78,6 +82,52 @@ def list_subscriptions(include_internal: bool = False, db: Session = Depends(get
     return [_to_out(s, s.bangumi.title) for s in subs]
 
 
+@router.get("/page")
+def subscription_page(page: Annotated[int, Query(ge=1)] = 1,
+                      size: Annotated[int, Query(ge=1, le=100)] = 30,
+                      q: str = "", state: Literal["all", "attention", "sleep"] = "all",
+                      include_internal: bool = False, db: Session = Depends(get_db)):
+    stmt = select(Subscription).join(Subscription.bangumi)
+    rss = Subscription.mikan_subgroup_id.notin_(("local", "auto"))
+    if not include_internal or state != "all":
+        stmt = stmt.where(rss)
+    if q.strip():
+        stmt = stmt.where(or_(*(col.icontains(q.strip(), autoescape=True) for col in
+                                (Bangumi.title, Subscription.subgroup_name, Subscription.mikan_subgroup_id))))
+    if state == "attention":
+        stmt = stmt.where(or_(~Subscription.last_poll_ok,
+                              Subscription.last_poll_summary["failed"].as_integer() > 0))
+    elif state == "sleep":
+        stmt = stmt.where(Subscription.poll_mode == "sleep")
+    total = db.scalar(stmt.with_only_columns(func.count(Subscription.id)))
+    fields = ("id", "bangumi_id", "mikan_subgroup_id", "subgroup_name", "include_keywords",
+              "exclude_keywords", "last_poll_ok", "last_poll_error", "last_poll_summary",
+              "exclude_batch", "backfill", "enabled", "last_checked_at", "poll_mode")
+    stmt = stmt.options(
+        load_only(*(getattr(Subscription, k) for k in fields)),
+        joinedload(Subscription.bangumi).load_only(
+            Bangumi.id, Bangumi.title, Bangumi.airing_status, Bangumi.ep_start, Bangumi.eps_total))
+    rows = db.scalars(stmt.order_by(Subscription.id.desc()).offset((page - 1) * size).limit(size)).all()
+    catalog = coverage(db, (s.bangumi for s in rows))
+    items = []
+    for s in rows:
+        data = {k: getattr(s, k) for k in fields}
+        data.update(bangumi_title=s.bangumi.title, source=_sub_source(s))
+        for key in ("include_keywords", "exclude_keywords"):
+            data[key] = data[key] or []
+        data["cadence"] = cadence(s, catalog)[0]
+        items.append(data)
+    return {"items": items, "page": page, "size": size, "total": total}
+
+
+@router.get("/{sub_id}", response_model=SubscriptionOut)
+def subscription_detail(sub_id: int, db: Session = Depends(get_db)):
+    sub = db.get(Subscription, sub_id)
+    if not sub:
+        raise HTTPException(404)
+    return _to_out(sub, sub.bangumi.title)
+
+
 def _sub_source(sub: Subscription) -> str:
     """订阅来源:rss / local(本地导入)/ auto(智能下载)。"""
     return {"local": "local", "auto": "auto"}.get(sub.mikan_subgroup_id, "rss")
@@ -89,7 +139,11 @@ def update_subscription(sub_id: int, payload: dict, background: BackgroundTasks,
     sub = db.get(Subscription, sub_id)
     if not sub:
         raise HTTPException(404)
-    allowed = {"include_keywords", "exclude_keywords", "pinned_guids", "blocked_guids",
+    if sub.mikan_subgroup_id in ("auto", "local"):
+        raise HTTPException(400, "系统来源不能编辑")
+    if "poll_mode" in payload and payload["poll_mode"] not in ("auto", "normal", "sleep"):
+        raise HTTPException(422, "无效轮询策略")
+    allowed = {"poll_mode", "include_keywords", "exclude_keywords", "pinned_guids", "blocked_guids",
                "exclude_batch", "backfill", "save_path", "enabled", "subgroup_name",
                "episode_offset", "release_filter"}
     if payload.get("release_filter") is not None:
@@ -105,7 +159,8 @@ def update_subscription(sub_id: int, payload: dict, background: BackgroundTasks,
                 sub.last_poll_summary = None
             setattr(sub, k, v)
     db.commit()
-    background.add_task(_poll_in_background, sub.id)   # 规则变更立即重新评估
+    if sub.enabled and sub.poll_mode != "sleep":
+        background.add_task(_poll_in_background, sub.id)
     return _to_out(sub, sub.bangumi.title)
 
 
@@ -154,26 +209,18 @@ def replace_subscription_source(sub_id: int, payload: dict, background: Backgrou
         sub.last_poll_ok = True
         sub.last_poll_error = None
         db.commit()
-        if sub.enabled and not sub.bangumi.auto_download_disabled:
+        if sub.enabled and sub.poll_mode != "sleep" and not sub.bangumi.auto_download_disabled:
             background.add_task(_poll_in_background, sub.id)
     return _to_out(sub, sub.bangumi.title)
 
 
 def _purge_subscription(db: Session, sub: Subscription, delete_files: bool) -> None:
     """删除订阅及其下载任务/库记录(下载器任务一并移除,可选删文件)。番剧/剧集保留(可能被其它订阅共用)。"""
-    import os
-
-    from app.clients.downloader import downloader
     from app.services.postprocess import _apply_version_switch
     torrents = db.execute(select(Torrent).where(
         Torrent.subscription_id == sub.id)).scalars().all()
     no_dl = {t.id for t in torrents if not t.info_hash}   # 本地导入/智能下载容器:不在下载器里
-    for t in torrents:
-        if t.info_hash:
-            try:
-                downloader.delete(t.info_hash, delete_files=delete_files)
-            except Exception:  # noqa: BLE001 — 下载器里可能已不存在
-                pass
+    remove_tasks(torrents, delete_files)
     t_ids = [t.id for t in torrents]
     touched_eps: set[int] = set()
     if t_ids:
@@ -182,10 +229,7 @@ def _purge_subscription(db: Session, sub: Subscription, delete_files: bool) -> N
                 touched_eps.add(vf.episode_id)   # 番剧/剧集保留:该集少了文件,删后要重算 active
             # 容器文件下载器删不到 → 勾选删文件时直接删盘(限下载根内)
             if delete_files and vf.torrent_id in no_dl:
-                try:
-                    os.remove(settings.download_root_local / vf.relative_path)
-                except OSError:
-                    pass
+                remove_local(vf.relative_path)
             db.delete(vf)
         for te in db.execute(select(TorrentEpisode).where(
                 TorrentEpisode.torrent_id.in_(t_ids))).scalars():
@@ -213,10 +257,10 @@ def delete_subscription(sub_id: int, delete_files: bool = False, db: Session = D
 
 
 @router.post("/batch-delete")
-def batch_delete(payload: dict, db: Session = Depends(get_db)):
+def batch_delete(payload: BatchDelete, db: Session = Depends(get_db)):
     """批量删除订阅。payload: {ids:[...], delete_files?:bool}。"""
-    ids = payload.get("ids") or []
-    delete_files = bool(payload.get("delete_files"))
+    ids = dict.fromkeys(payload.ids)
+    delete_files = payload.delete_files
     done: list[int] = []
     failed: list[int] = []
     for sid in ids:
@@ -224,7 +268,13 @@ def batch_delete(payload: dict, db: Session = Depends(get_db)):
         if not sub or sub.mikan_subgroup_id in ("local", "auto"):
             failed.append(sid)
             continue
-        _purge_subscription(db, sub, delete_files)
+        try:
+            _purge_subscription(db, sub, delete_files)
+            db.commit()
+        except HTTPException:
+            db.rollback()
+            failed.append(sid)
+            continue
         done.append(sid)
     db.commit()
     return {"done": done, "failed": failed}
@@ -243,4 +293,4 @@ def _to_out(sub: Subscription, title: str) -> SubscriptionOut:
         last_poll_ok=sub.last_poll_ok if sub.last_poll_ok is not None else True,
         last_poll_error=sub.last_poll_error, last_poll_summary=sub.last_poll_summary,
         exclude_batch=sub.exclude_batch, backfill=sub.backfill, save_path=sub.save_path,
-        enabled=sub.enabled, last_checked_at=sub.last_checked_at, source=_sub_source(sub))
+        enabled=sub.enabled, poll_mode=sub.poll_mode or "auto", last_checked_at=sub.last_checked_at, source=_sub_source(sub))

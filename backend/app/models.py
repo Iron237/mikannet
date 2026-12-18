@@ -94,6 +94,7 @@ class Bangumi(Base):
     collection_group_id: Mapped[str | None] = mapped_column(String(64))
     auto_scan_at: Mapped[datetime | None] = mapped_column(DateTime)   # 上次智能扫描时间
     auto_scan_result: Mapped[dict | None] = mapped_column(JSON)       # 上次扫描摘要(详情页状态卡)
+    watch_record: Mapped[dict | None] = mapped_column(JSON)
     # 收藏属性:是否拥有原盘。下载策略与收藏解耦,由 auto_download_disabled 单独控制。
     bd_owned: Mapped[bool] = mapped_column(Boolean, default=False)
     # 用户策略:停止该番剧的一切自动获取(auto-best + RSS 轮询),本地/手动操作不受影响。
@@ -168,6 +169,7 @@ class Subscription(Base):
     save_path: Mapped[str] = mapped_column(String(512))                  # qB 视角容器内路径
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
+    poll_mode: Mapped[str] = mapped_column(String(12), default="auto", server_default="auto")
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 

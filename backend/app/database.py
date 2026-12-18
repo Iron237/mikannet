@@ -89,7 +89,8 @@ def init_db() -> None:
 def _migrate_columns() -> None:
     """create_all 不会给已有表加列,轻量列迁移在此处补。"""
     additions = {
-        "subscription": [("pinned_guids", "JSON DEFAULT '[]'"),
+        "subscription": [("poll_mode", "VARCHAR(12) NOT NULL DEFAULT 'auto'"),
+                         ("pinned_guids", "JSON DEFAULT '[]'"),
                          ("blocked_guids", "JSON DEFAULT '[]'"),
                          ("episode_offset", "INTEGER DEFAULT 0"),
                          ("last_poll_ok", "BOOLEAN DEFAULT 1"),
@@ -97,7 +98,8 @@ def _migrate_columns() -> None:
                          ("last_poll_summary", "JSON"),
                          ("follow_baseline_guids", "JSON"),
                          ("release_filter", "JSON")],
-        "bangumi": [("air_weekday", "INTEGER"),
+        "bangumi": [("watch_record", "JSON"),
+                    ("air_weekday", "INTEGER"),
                     ("air_date", "VARCHAR(32)"),
                     ("season_number", "INTEGER DEFAULT 1"),
                     ("ep_start", "INTEGER DEFAULT 1"),   # bangumi 首话编号(续作连续计数)

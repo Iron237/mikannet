@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { needsAttention, pollSummary } from '../subscriptionStatus'
 import EditSubscriptionModal from '../components/EditSubscriptionModal.vue'
@@ -40,12 +40,35 @@ const actionMsg = ref('')
 let pollTimer = null
 let mounted = true
 
-const visible = computed(() => {
-  const term = query.value.trim().toLocaleLowerCase()
-  return subs.value.filter(s => (filter.value !== 'attention' || needsAttention(s))
-    && [s.bangumi_title, s.subgroup_name, s.mikan_subgroup_id].some(
-      value => String(value ?? '').toLocaleLowerCase().includes(term)))
+const visible = subs
+const page = ref(1)
+const total = ref(0)
+const size = 30
+let sequence = 0
+let debounce
+watch([query, filter], () => {
+  page.value = 1
+  clearSel()
+  clearTimeout(debounce)
+  debounce = setTimeout(() => load().catch(() => {}), 220)
 })
+async function turn(delta) {
+  page.value += delta
+  clearSel()
+  await load()
+}
+async function edit(sub) {
+  try { editing.value = await api.get(`/api/subscriptions/${sub.id}`) }
+  catch (e) { actionMsg.value = e.message }
+}
+async function changeMode(sub, event) {
+  const poll_mode = event.target.value
+  event.target.value = sub.poll_mode
+  try {
+    await api.patch(`/api/subscriptions/${sub.id}`, { poll_mode })
+    await load()
+  } catch (e) { actionMsg.value = e.message }
+}
 const actionable = computed(() => visible.value.filter(s => s.source === 'rss'))
 const allSelected = computed(() =>
   actionable.value.length > 0 && actionable.value.every(s => selected.value.has(s.id)))
@@ -62,7 +85,17 @@ function clearSel() { selected.value = new Set() }
 async function load() {
   loadError.value = ''
   try {
-    subs.value = await api.get(`/api/subscriptions${showInternal.value ? '?include_internal=true' : ''}`)
+    const token = ++sequence
+    const params = new URLSearchParams({ page: page.value, size, state: filter.value,
+      q: query.value, include_internal: showInternal.value })
+    const r = await api.get('/api/subscriptions/page?' + params)
+    if (token !== sequence) return
+    total.value = r.total
+    if (!r.items.length && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(r.total / size))
+      return load()
+    }
+    subs.value = r.items
   } catch (e) {
     loadError.value = e.message
     throw e
@@ -72,6 +105,7 @@ async function load() {
 }
 
 async function toggleInternal() {
+  page.value = 1
   showInternal.value = !showInternal.value
   clearSel()
   await load()
@@ -153,7 +187,7 @@ onMounted(async () => {
   try { await load() } catch { /* 页面显示 loadError */ }
   finally { loading.value = false }
 })
-onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTimer) })
+onUnmounted(() => { mounted = false; clearTimeout(debounce); clearTimeout(pollTimer); clearTimeout(allTimer) })
 </script>
 
 <template>
@@ -165,7 +199,7 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
         <Icon name="database" :size="13" /> {{ showInternal ? '隐藏系统记录' : '显示系统记录' }}
       </button>
       <button v-if="actionable.length" class="btn sm" @click="allSelected ? clearSel() : selectAll()">
-        {{ allSelected ? '取消全选' : '全选' }}
+        {{ allSelected ? '取消全选' : '全选本页' }}
       </button>
       <button v-if="subs.length" class="btn sm" :disabled="!selected.size" @click="clearSel">清空选择</button>
       <button class="btn" @click="showLocalImport = true"><Icon name="folder" :size="14" /> 导入本地番剧</button>
@@ -175,15 +209,21 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
     </div>
 
     <p role="status" class="action-msg">{{ actionMsg }}</p>
-    <div v-if="subs.length" class="sub-filters">
+    <div class="sub-filters">
       <input v-model="query" class="input" type="search" aria-label="搜索番剧或字幕组"
              placeholder="搜索番剧或字幕组" @input="clearSel" />
       <select v-model="filter" class="input" aria-label="检查状态" @change="clearSel">
         <option value="all">全部状态</option>
-        <option value="attention">需要处理（{{ subs.filter(needsAttention).length }}）</option>
+        <option value="attention">需要处理</option>
+        <option value="sleep">手动休眠</option>
       </select>
     </div>
 
+    <div class="row" style="margin:12px 0;flex-wrap:wrap">
+      <span class="muted">共 {{ total }} 条 · {{ page }} / {{ Math.max(1, Math.ceil(total / size)) }} 页</span>
+      <button class="btn sm" :disabled="page <= 1" @click="turn(-1)">上一页</button>
+      <button class="btn sm" :disabled="page * size >= total" @click="turn(1)">下一页</button>
+    </div>
     <div v-if="selected.size" class="batch-bar card">
       <strong>已选 {{ selected.size }} 个订阅</strong>
       <div class="spacer" />
@@ -199,7 +239,7 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
         <Icon name="refresh" :size="13" /> 重试
       </button>
     </div>
-    <div v-else-if="!subs.length" class="card" style="text-align: center; padding: 50px; color: var(--text-dim);">
+    <div v-else-if="!subs.length && !query && filter === 'all'" class="card" style="text-align: center; padding: 50px; color: var(--text-dim);">
       还没有订阅 — 点击右上角「添加订阅」搜索蜜柑番剧
     </div>
 
@@ -228,7 +268,7 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
               <div v-else-if="s.last_poll_summary" :class="{ 'poll-error': s.last_poll_summary.failed }">
                 {{ pollSummary(s.last_poll_summary) }}
               </div>
-              <div v-else-if="!s.last_checked_at">{{ s.enabled ? '等待首次检查' : '已停用' }}</div>
+              <div v-else-if="!s.last_checked_at">{{ !s.enabled ? '已停用' : s.poll_mode === 'sleep' ? '已休眠，可手动检查' : '等待首次检查' }}</div>
             </template>
             <template v-else>
               {{ s.source === 'auto' ? '自动补全与升级的内部任务容器' : '本地导入的文件容器' }}
@@ -240,10 +280,15 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
           <span class="muted" style="font-size: 12px;" v-if="s.last_checked_at">
             上次成功检查 {{ new Date(s.last_checked_at + 'Z').toLocaleString('zh-CN') }}
           </span>
+          <select class="input" style="width:auto" aria-label="轮询策略" :value="s.poll_mode" @change="changeMode(s, $event)">
+            <option value="auto">自动{{ s.poll_mode === 'auto' ? ' · ' + s.cadence : '' }}</option>
+            <option value="normal">常规频率</option>
+            <option value="sleep">手动休眠</option>
+          </select>
           <button class="btn sm" :disabled="!s.enabled || checking.has(s.id)" @click="pollOne(s)">
             <Icon name="refresh" :size="13" /> {{ checking.has(s.id) ? '检查中…' : '立即检查' }}
           </button>
-          <button class="btn sm" @click="editing = s"><Icon name="edit" :size="13" /> 编辑规则</button>
+          <button class="btn sm" @click="edit(s)"><Icon name="edit" :size="13" /> 编辑规则</button>
           <button class="btn sm" :class="{ primary: s.enabled }" @click="toggle(s)">
             {{ s.enabled ? '已启用' : '已停用' }}
           </button>
@@ -378,7 +423,8 @@ onUnmounted(() => { mounted = false; clearTimeout(pollTimer); clearTimeout(allTi
   display: flex; align-items: center; gap: 8px; padding: 10px 16px; margin-bottom: 12px;
   position: sticky; top: 8px; z-index: 10; border-color: var(--accent-dim);
 }
-.sub-main { min-width: 0; }
+.sub-main { min-width: 0; flex: 1 1 210px; }
+.sub-row > .row { flex-wrap: wrap; }
 .b-link { word-break: break-all; }
 
 @media (max-width: 768px) {

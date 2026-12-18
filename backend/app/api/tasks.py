@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.clients.downloader import downloader
+from app.api.removal import TaskBatch, remove_tasks
 from app.database import get_db
 from app.models import Subscription, Torrent, TorrentStatus
 from app.schemas import TorrentOut
@@ -129,12 +130,13 @@ def retry_postprocess(task_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/batch")
-def batch(payload: dict, background: BackgroundTasks, db: Session = Depends(get_db)):
+def batch(payload: TaskBatch, background: BackgroundTasks, db: Session = Depends(get_db)):
     """批量操作下载任务。payload: {ids:[...], action:'pause'|'resume'|'retry'|'delete', delete_files?:bool}。
     delete 对无 info_hash 的任务也能处理(仅标记 DB SKIPPED),不像单条接口会 409。"""
-    ids = payload.get("ids") or []
-    action = payload.get("action")
-    delete_files = bool(payload.get("delete_files"))
+    payload = TaskBatch.model_validate(payload)
+    ids = dict.fromkeys(payload.ids)
+    action = payload.action
+    delete_files = payload.delete_files
     if action not in ("pause", "resume", "retry", "delete"):
         raise HTTPException(400, "未知操作")
     done: list[int] = []
@@ -216,7 +218,7 @@ def resume(task_id: int, background: BackgroundTasks, db: Session = Depends(get_
 @router.delete("/{task_id}", status_code=204)
 def delete(task_id: int, delete_files: bool = False, db: Session = Depends(get_db)):
     t = _get_with_hash(db, task_id)
-    downloader.delete(t.info_hash, delete_files=delete_files)
+    remove_tasks([t], delete_files)
     t.status = TorrentStatus.SKIPPED
     t.error_message = "手动删除"
     db.commit()

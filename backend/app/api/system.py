@@ -85,6 +85,6 @@ def update_apply():
 @router.post("/poll")
 def poll_now(db: Session = Depends(get_db)):
     from app.services.rss_engine import poll_all
-    results = poll_all(db)
+    results = poll_all(db, force=True)
     db.commit()
     return {"results": results}

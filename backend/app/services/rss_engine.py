@@ -9,13 +9,14 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.clients.downloader import downloader
 from app.clients.mikan import RssItem, mikan_client
 from app.models import (Episode, EpisodeType, Subscription, Torrent, TorrentEpisode,
                         TorrentStatus)
 from app.parsers.title_parser import ParsedTitle, detect_subtitle_tags, parse
+from app.services.cadence import coverage, due
 from app.services.subgroup_recommendation import matches_release_filter
 
 log = logging.getLogger(__name__)
@@ -361,7 +362,7 @@ def poll_subscription(db: Session, sub: Subscription, backfill: bool | None = No
 
 
 def _apply_feed(db: Session, sid: int, source: tuple[int | None, str], feed: list[RssItem] | Exception,
-                backfill: bool | None = None) -> dict:
+                backfill: bool | None = None, *, scheduled: bool = False) -> dict:
     # 取回源后才串行写库。先取得 SQLite 写权再重读订阅：手动检查和定时检查
     # 即便同时取到同一条目，也只有第一轮会将它交给下载器。
     conn = db.connection()
@@ -374,6 +375,8 @@ def _apply_feed(db: Session, sid: int, source: tuple[int | None, str], feed: lis
         return {"subscription": sid, "note": "订阅来源已变化，跳过旧结果"}
     if reason := _skip_reason(sub):
         return {"subscription": sid, "note": reason}
+    if scheduled and sub.poll_mode == "sleep":
+        return {"subscription": sid, "note": "已休眠"}
     try:
         if isinstance(feed, Exception):
             raise feed
@@ -404,30 +407,37 @@ def safe_poll(db: Session, sub: Subscription, *, items: list[RssItem] | None = N
     return _apply_feed(db, sub.id, source, items, backfill)
 
 
-def poll_all(db: Session) -> list[dict]:
+def poll_all(db: Session, *, force: bool = False) -> list[dict]:
     """并发拉取 RSS(网络阶段并行,数据库阶段串行 — SQLite 单写者)。"""
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    subs = db.scalars(select(Subscription).options(joinedload(Subscription.bangumi))
+    subs = db.scalars(select(Subscription).options(
+        joinedload(Subscription.bangumi), defer(Subscription.follow_baseline_guids),
+        defer(Subscription.pinned_guids), defer(Subscription.blocked_guids))
                       .where(Subscription.enabled)).all()
     # 排除本地导入/自动补全等容器伪订阅(无单一 RSS 源);
     # “是否拥有原盘”只是收藏属性,仅显式停止自动获取的番剧才跳过。
     subs = [s for s in subs if not _skip_reason(s)]
 
+    if not force:
+        catalog = coverage(db, (s.bangumi for s in subs))
+        subs = [s for s in subs if due(s, catalog)]
     sources = {s.id: (s.bangumi.mikan_bangumi_id, s.mikan_subgroup_id) for s in subs}
-    fetched: dict[int, list[RssItem] | Exception] = {}
+    results = []
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(mikan_client.fetch_rss, *source): sid
                 for sid, source in sources.items()}
         for f in as_completed(futs):
             sid = futs[f]
             try:
-                fetched[sid] = f.result()
-            except Exception as e:  # noqa: BLE001
-                fetched[sid] = e
-
-    results = []
-    for sid, source in sources.items():
-        results.append(_apply_feed(db, sid, source, fetched[sid]))
-        # 每个订阅独立落盘，下载器提交下一部番时不持有上一部的 SQLite 写锁。
-        db.commit()
+                feed = f.result()
+            except Exception as e:
+                feed = e
+            try:
+                result = _apply_feed(db, sid, sources[sid], feed, scheduled=not force)
+                db.commit()
+            except Exception as e:
+                db.rollback()
+                log.exception("订阅 %s 落库失败", sid)
+                result = {"subscription": sid, "error": str(e)}
+            results.append(result)
     return results

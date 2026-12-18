@@ -200,9 +200,13 @@ function onBackupRestored() {
 async function doDelete() {
   busy.value = true
   try {
-    await api.post('/api/bangumi/batch-delete',
+    const result = await api.post('/api/bangumi/batch-delete',
       { ids: delConfirm.value.ids, delete_files: delFiles.value })
     delConfirm.value = null; delFiles.value = false; clearSel()
+    if (result.failed.length) {
+      selected.value = new Set(result.failed)
+      window.alert(`有 ${result.failed.length} 部未能删除，已保留记录，请检查下载器和文件权限。`)
+    }
     await reload({ verifyFiles: true })
     notifyIssuesStale()
   } finally { busy.value = false }

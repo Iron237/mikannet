@@ -146,6 +146,9 @@ class QbClient:
     def resume(self, info_hash: str) -> None:
         self.client.torrents.resume(torrent_hashes=info_hash)
 
+    def has_task(self, info_hash: str) -> bool:
+        return bool(self.client.torrents.info(torrent_hashes=info_hash))
+
     def delete(self, info_hash: str, delete_files: bool) -> None:
         self.client.torrents.delete(delete_files=delete_files, torrent_hashes=info_hash)
 

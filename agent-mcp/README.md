@@ -78,3 +78,10 @@ NipaPlay 与 Android 弹弹play概念版默认打开 `video_url` 原片。VLC �
 - NipaPlay 的网络设置支持自定义弹弹play API。将 `player_api_url` 补全成完整地址，同时用作自定义 API 和共享媒体库主机，从该库选集可将本地文件 ID 直接绑定到原生弹幕轨。自定义服务只提供本站作品的匹配、详情和弹幕。切回官方 API 后使用客户端官方弹幕服务。
 - Android 概念版添加匿名只读 WebDAV 媒体库，地址为 `player_webdav_url`，从库内选集时客户端会读取虚拟同名 XML。网页直接启动原片时使用客户端自身的弹幕功能。
 - `get_preferred_danmaku(file_id)` 返回实际来源、条数和各源失败原因。优先匹配 B 站，其次巴哈原版，再退回本地 XML 或弹弹play唯一精确匹配。若都不可用可手动选集。读取 `preferred_xml_url` 不写入 NAS。自动下载保留已有文件。通过 bangumi-data 的同一 bgm.tv 条目标识关联平台标题、播出页与繁体译名。
+
+## 订阅策略与个人记录
+
+- `subscription_page` 支持 page（从 1 开始）、size（1–100）、q、state（all / attention / sleep）、include_internal。服务端分页后仍有 MCP 输出分页，建议 page_size 与 size 传相同值。用 `subscription_detail` 按 sub_id 获取完整规则。旧 `list_subscriptions` 保留。
+- `update_subscription` 的 body.poll_mode 可为 auto、normal、sleep。手动 `poll_subscription` 可越过休眠并触发下载。删除未获下载器确认时保留记录并返回错误。
+- `get_watch_record` 和 `save_watch_record` 使用本地 bangumi_id。写入完整替换，先读取再修改。status 可选想看、在看、看完、搁置、弃番，user_score 为 0–10 或 null，finished_at 用 YYYY-MM-DD。记录由实例共享。
+- `annual_report` 输入 year，返回现存订阅及看完作品、季度统计、偏好、awards 和 picks。候选多时用 section=items 分页。`save_nominations` 输入 year 以及 body.picks（奖项名到本地作品整数 ID），完整替换年度提名，仅本地保存。长图由 Web 浏览器渲染。

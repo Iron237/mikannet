@@ -191,6 +191,9 @@ class BitCometClient:
     def resume(self, info_hash: str) -> None:
         self._action(info_hash, "start")
 
+    def has_task(self, info_hash: str) -> bool:
+        return self._task_id_for(info_hash) is not None
+
     def delete(self, info_hash: str, delete_files: bool) -> None:
         self._action(info_hash, "delete_all" if delete_files else "delete_task", delete=True)
 

@@ -50,6 +50,7 @@ class SubscriptionOut(BaseModel):
     backfill: bool
     save_path: str
     enabled: bool
+    poll_mode: str = "auto"
     last_checked_at: datetime | None
     source: str = "rss"          # rss / local(本地导入)/ auto(智能下载)
 

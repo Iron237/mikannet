@@ -10,6 +10,7 @@ const router = createRouter({
     { path: '/calendar', name: 'calendar', component: () => import('./views/CalendarView.vue') },
     { path: '/discover', name: 'discover', component: () => import('./views/DiscoverView.vue') },
     { path: '/bd', name: 'bd', component: () => import('./views/BdLibraryView.vue') },
+    { path: '/annual', name: 'annual', component: () => import('./views/AnnualView.vue') },
     { path: '/subscriptions', name: 'subscriptions', component: () => import('./views/SubscriptionsView.vue') },
     { path: '/downloads', name: 'downloads', component: () => import('./views/DownloadsView.vue') },
     { path: '/logs', name: 'logs', component: () => import('./views/LogView.vue') },

@@ -108,6 +108,20 @@ def test_stdio_management_and_read_only(upstream):
             assert not created.isError
             sub_id = created.structuredContent["data"]["id"]
             assert created.structuredContent["data"]["release_filter"] == release_filter
+            page = await session.call_tool("subscription_page", {"q": "Fixture", "size": 1})
+            assert page.structuredContent["data"]["total"] == 1
+            detail = await session.call_tool("subscription_detail", {"sub_id": sub_id})
+            assert detail.structuredContent["data"]["poll_mode"] == "auto"
+            saved = await session.call_tool("save_watch_record", {
+                "bangumi_id": 1, "body": {"status": "看完", "finished_at": "2024-01-01", "user_score": 9}})
+            assert not saved.isError
+            journal = await session.call_tool("get_watch_record", {"bangumi_id": 1})
+            assert journal.structuredContent["data"]["user_score"] == 9
+            vote = await session.call_tool("save_nominations", {
+                "year": 2024, "body": {"picks": {"最佳动画": 1}}})
+            assert not vote.isError
+            annual = await session.call_tool("annual_report", {"year": 2024})
+            assert annual.structuredContent["data"]["picks"] == {"最佳动画": 1}
             duplicate = await session.call_tool("create_subscription", creation)
             assert duplicate.isError and "409" in duplicate.content[0].text
             result = await session.call_tool("poll_subscription", {"sub_id": sub_id})

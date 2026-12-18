@@ -16,7 +16,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.clients.mikan import mikan_client
 from app.config import settings
@@ -26,6 +26,7 @@ from app.models import (AutoScanLog, Bangumi, Episode, EpisodeType, Subscription
                         TorrentEpisode, TorrentStatus, VideoFile)
 from app.parsers.title_parser import detect_subtitle_tags, parse
 from app.services import follow_archive
+from app.services.cadence import cadence, coverage
 from app.services.phase import before_official_air
 from app.services.episode_numbers import canonical_episode_number, season_episode_marker
 from app.services.download_paths import media_file_exists, subscription_save_path
@@ -268,7 +269,7 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
     do_upgrade = do_upgrade and settings.auto_dl_prefer_bd
 
     finished = phased and bangumi.airing_status.value == "finished"
-    subs = [s for s in bangumi.subscriptions if s.enabled and s.mikan_subgroup_id not in ("auto", "local")]
+    subs = [s for s in bangumi.subscriptions if s.enabled and s.poll_mode != "sleep" and s.mikan_subgroup_id not in ("auto", "local")]
     if phased and not subs:
         return {"bangumi": bangumi.id, "submitted": 0, "reason": "no_subscription"}
     detail = mikan_client.get_bangumi(bangumi.mikan_bangumi_id)
@@ -418,7 +419,7 @@ def scan_bangumi(db: Session, bangumi: Bangumi, do_fill: bool = True,
                 if bangumi.auto_download_disabled:
                     break
                 sub = db.get(Subscription, c["subscription_id"], populate_existing=True)
-                if not sub or not sub.enabled:
+                if not sub or not sub.enabled or sub.poll_mode == "sleep":
                     continue
             submitted += int(_submit_candidate(db, sub, c))
             if phased:
@@ -469,6 +470,8 @@ def _run_one(bid, mode, trigger):
             do_upgrade = scan_mode in ("fill_upgrade", "review")
             submit = scan_mode != "review"
             try:
+                if trigger == "scheduled" and (not b.auto_best or _scan_days(b, {}) is None):
+                    return None
                 if trigger == "follow_tick" and (not b.auto_best or b.auto_mode != follow_archive.MODE):
                     return None
                 if scan_mode == follow_archive.MODE:
@@ -537,13 +540,21 @@ def start_scan(bangumi_ids: list[int], mode: str | None = None,
 _feed_signatures = {}
 
 
+def _scan_days(show, catalog):
+    live = [s for s in show.subscriptions if s.enabled and s.mikan_subgroup_id not in ("local", "auto")]
+    if not live:
+        return 0  # 独立智能补全可不依赖 RSS
+    return min((cadence(s, catalog)[1] for s in live if s.poll_mode != "sleep"), default=None)
+
+
 def scan_following() -> None:
     with db_session() as db:
-        shows = db.scalars(select(Bangumi).where(
+        shows = db.scalars(select(Bangumi).options(selectinload(Bangumi.subscriptions)).where(
             Bangumi.auto_best.is_(True), Bangumi.auto_mode == follow_archive.MODE,
             Bangumi.auto_download_disabled.is_(False), Bangumi.mikan_bangumi_id.isnot(None),
-            Bangumi.subscriptions.any(Subscription.enabled.is_(True) &
+            Bangumi.subscriptions.any(Subscription.enabled.is_(True) & (Subscription.poll_mode != "sleep") &
                                       Subscription.mikan_subgroup_id.notin_(("auto", "local"))))).all()
+        catalog = coverage(db, shows)
         due = []
         signatures = {}
         now = datetime.now(timezone.utc).timestamp()
@@ -551,7 +562,9 @@ def scan_following() -> None:
             last = show.auto_scan_result or {}
             age = now - show.auto_scan_at.replace(tzinfo=timezone.utc).timestamp() if show.auto_scan_at else float("inf")
             if show.airing_status.value == "finished":
-                if last.get("stage") != "collection" or age >= 21600:
+                days = _scan_days(show, catalog)
+                if days is not None and (last.get("stage") != "collection" or
+                                         age >= (21600 if last.get("error") else max(21600, days * 86400))):
                     due.append(show.id)
                 continue
             try:
@@ -575,10 +588,21 @@ def scan_auto_all() -> None:
     if state["running"]:
         return
     with db_session() as db:
-        ids = db.execute(select(Bangumi.id).where(
+        shows = db.execute(select(Bangumi).options(selectinload(Bangumi.subscriptions)).where(
             Bangumi.auto_best.is_(True), Bangumi.auto_mode != follow_archive.MODE,
             Bangumi.auto_download_disabled.is_(False),
             Bangumi.mikan_bangumi_id.isnot(None))).scalars().all()
+        catalog = coverage(db, shows)
+        now = datetime.now(timezone.utc)
+        ids = []
+        for show in shows:
+            days = _scan_days(show, catalog)
+            if days is None:
+                continue
+            if days and show.auto_scan_at and not (show.auto_scan_result or {}).get("error"):
+                if (now - show.auto_scan_at.replace(tzinfo=timezone.utc)).days < days:
+                    continue
+            ids.append(show.id)
     if ids:
         log.info("定期智能扫描:%s 部番剧", len(ids))
         start_scan(list(ids), mode=None, trigger="scheduled")

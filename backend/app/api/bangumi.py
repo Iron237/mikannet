@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.api.removal import BatchDelete, remove_tasks, remove_local
 from app.database import get_db
 from app.models import (AutoScanLog, Bangumi, BdRelease, Episode, EpisodeType, Kind,
                         Subscription, Torrent, TorrentEpisode, TorrentStatus, VideoFile)
@@ -1012,9 +1013,6 @@ def _purge_bangumi(db: Session, b: Bangumi, delete_files: bool) -> None:
     按外键依赖分阶段 flush(子表先落删再删父):SQLAlchemy 工作单元对无 relationship 的外键
     (如 bd_release.bangumi_id)不会自动排删除顺序,单次 commit 可能先删 bangumi → 撞 FK 约束。
     """
-    import os
-
-    from app.clients.downloader import downloader
     from app.models import VideoFile
 
     sub_ids = db.execute(select(Subscription.id).where(
@@ -1022,22 +1020,13 @@ def _purge_bangumi(db: Session, b: Bangumi, delete_files: bool) -> None:
     torrents = db.execute(select(Torrent).where(
         Torrent.subscription_id.in_(sub_ids))).scalars().all() if sub_ids else []
     no_dl = {t.id for t in torrents if not t.info_hash}   # 本地导入/库容器:不在下载器里
-    for t in torrents:
-        if t.info_hash:
-            try:
-                downloader.delete(t.info_hash, delete_files=delete_files)
-            except Exception:  # noqa: BLE001 — 下载器里可能已不存在
-                pass
-
+    remove_tasks(torrents, delete_files)
     t_ids = [t.id for t in torrents]
     if t_ids:
         for vf in db.execute(select(VideoFile).where(VideoFile.torrent_id.in_(t_ids))).scalars():
             # 容器(本地/库扫描)文件下载器删不到 → 勾选删文件时直接删盘(限下载根内,绝不碰已购原盘)
             if delete_files and vf.torrent_id in no_dl:
-                try:
-                    os.remove(settings.download_root_local / vf.relative_path)
-                except OSError:
-                    pass
+                remove_local(vf.relative_path)
             db.delete(vf)
         for te in db.execute(select(TorrentEpisode).where(
                 TorrentEpisode.torrent_id.in_(t_ids))).scalars():
@@ -1073,10 +1062,10 @@ def remove(bangumi_id: int, delete_files: bool = False, db: Session = Depends(ge
 
 
 @router.post("/batch-delete")
-def batch_delete(payload: dict, db: Session = Depends(get_db)):
+def batch_delete(payload: BatchDelete, db: Session = Depends(get_db)):
     """批量移除番剧。payload: {ids:[...], delete_files?:bool}。"""
-    ids = payload.get("ids") or []
-    delete_files = bool(payload.get("delete_files"))
+    ids = dict.fromkeys(payload.ids)
+    delete_files = payload.delete_files
     done: list[int] = []
     failed: list[int] = []
     for bid in ids:
@@ -1084,7 +1073,13 @@ def batch_delete(payload: dict, db: Session = Depends(get_db)):
         if not b:
             failed.append(bid)
             continue
-        _purge_bangumi(db, b, delete_files)
+        try:
+            _purge_bangumi(db, b, delete_files)
+            db.commit()
+        except HTTPException:
+            db.rollback()
+            failed.append(bid)
+            continue
         done.append(bid)
     db.commit()
     return {"done": done, "failed": failed}

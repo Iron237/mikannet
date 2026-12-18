@@ -68,7 +68,19 @@ class Downloader:
         self._backend.resume(info_hash)
 
     def delete(self, info_hash: str, delete_files: bool) -> None:
-        self._backend.delete(info_hash, delete_files)
+        from time import sleep
+
+        backend = self._backend
+        for attempt in range(3):
+            try:
+                backend.delete(info_hash, delete_files)
+                if not backend.has_task(info_hash):
+                    return
+            except Exception:
+                if attempt == 2:
+                    raise
+            sleep(0.15 * (attempt + 1))
+        raise RuntimeError("下载器仍有残留任务")
 
     def set_global_dl_limit(self, bytes_per_sec: int) -> None:
         self._backend.set_global_dl_limit(bytes_per_sec)
