@@ -36,6 +36,7 @@ def add(db, group="1", show=None):
 def test_annual_local_year_unique_and_private_ratings(db):
     s = add(db)
     b = s.bangumi
+    b.air_date = "2024-04-01"
     add(db, "2", b)
     add(db, "auto")
     other = add(db, "local").bangumi
@@ -45,6 +46,7 @@ def test_annual_local_year_unique_and_private_ratings(db):
     assert journal.annual(2023, db)["subscribed"] == 0
     r = journal.annual(2024, db)
     assert r["subscribed"] == r["new"] == r["finished"] == 1
+    assert [i["air_date"] for i in r["items"] if i["subscribed"]] == ["2024-04-01"]
     assert r["quarters"] == [1, 0, 0, 0]
     assert r["favorites"]["genres"] == [("音乐", 1)]
     assert len(r["items"]) == 2

@@ -70,7 +70,7 @@ def annual_rows(db, year):
             .where(Subscription.created_at >= start, Subscription.created_at < end,
                    Subscription.mikan_subgroup_id.notin_(("auto", "local")))
             .group_by(Subscription.bangumi_id).subquery())
-    stmt = (select(Bangumi.id, Bangumi.title, Bangumi.year, Bangumi.poster_path,
+    stmt = (select(Bangumi.id, Bangumi.title, Bangumi.year, Bangumi.air_date, Bangumi.poster_path,
                    Bangumi.studio, Bangumi.watch_record, Bangumi.created_at, subs.c.since)
             .outerjoin(subs, subs.c.bangumi_id == Bangumi.id)
             .where(subs.c.since.isnot(None) |
@@ -98,7 +98,7 @@ def annual(year: Year, db: Session = Depends(get_db)):
             counts[key].update(sorted({v.strip() for v in record.get(key, []) if v.strip()}))
         if r.since:
             quarters[((r.since + timedelta(hours=8)).month - 1) // 3] += 1
-        items.append(dict(id=r.id, title=r.title, year=r.year, subscribed=bool(r.since),
+        items.append(dict(id=r.id, title=r.title, year=r.year, air_date=r.air_date, subscribed=bool(r.since),
                           poster=f"/data/{r.poster_path}" if r.poster_path else None,
                           finished=finished, user_score=record.get("user_score"),
                           status=record.get("status"), watched_episodes=record.get("watched_episodes", 0)))

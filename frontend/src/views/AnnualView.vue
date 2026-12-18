@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, onMounted } from 'vue'
 import { api } from '../api'
+import { exportNewShows } from '../newShowsPoster'
 import { exportPoster } from '../annualPoster'
 
 const labels = { studio: '制作公司', genres: '题材', voice_actors: '声优', favorite_characters: '喜欢的角色' }
@@ -45,6 +46,13 @@ async function save() {
   } catch (e) { message.value = e.message }
   finally { busy.value = false }
 }
+const exporting = ref(false)
+async function downloadShows() {
+  busy.value = exporting.value = true
+  try { await exportNewShows(report.value) }
+  catch (e) { message.value = '新番长图导出失败 · ' + e.message }
+  finally { busy.value = exporting.value = false }
+}
 async function download() {
   busy.value = true
   try { await exportPoster(report.value, cards.value.slice(0, count.value)) }
@@ -69,6 +77,12 @@ onMounted(() => load())
           <strong>{{ value }}</strong>{{ label }}
         </div>
       </section>
+      <div class="row collection">
+        <span class="muted">按首播季度排列，包含本年度订阅的全部新番</span>
+        <button class="btn primary" :disabled="busy || !report.new" @click="downloadShows">
+          {{ exporting ? '正在生成长图…' : '导出全部新番（' + report.new + ' 部）' }}
+        </button>
+      </div>
       <div class="quarters">
         <div v-for="(n, i) in report.quarters" :key="i">Q{{ i+1 }}　{{ n }} 部
           <div class="track"><div :style="{ width: (100*n/Math.max(1,...report.quarters)) + '%' }" /></div>
@@ -89,7 +103,7 @@ onMounted(() => load())
         <select class="input" v-model.number="count" aria-label="导出布局">
           <option :value="12">全部 12 项</option><option :value="9">前 9 项</option>
         </select>
-        <button class="btn" :disabled="busy" @click="download">导出长图</button>
+        <button class="btn" :disabled="busy" @click="download">导出提名长图</button>
       </div>
       <p class="muted">点击海报选择作品 · {{ options.length }} 部候选 · 切换范围保留已选提名</p>
       <section class="grid">
@@ -124,6 +138,7 @@ strong { display:block; font-size:clamp(25px,5vw,44px); color:var(--accent) }
 .track { margin-top:6px; background:var(--border); border-radius:4px; overflow:hidden }
 .track div { background:var(--accent); height:6px }
 .favorites { margin-top:14px; line-height:2; color:#ffcfaa }
+.collection { flex-wrap:wrap; justify-content:space-between; gap:10px }
 .controls { flex-wrap:wrap; margin:28px 0 8px; gap:10px }
 .controls select { width:auto }
 .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:clamp(6px,2vw,18px); margin:14px 0 28px }
