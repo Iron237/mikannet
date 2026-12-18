@@ -17,7 +17,7 @@ export async function exportPoster(report, cards) {
     ctx.fillText(value, x, y, width)
   }
   text(report.year + '  年度追番', 600, 105, 70, '#fff3e2')
-  text(`订阅 ${report.subscribed} 部　·　新番 ${report.new} 部　·　看完 ${report.finished} 部`, 600, 176, 32, '#ffbe87')
+  text(`订阅 ${report.subscribed} 部　·　库内新番 ${report.library_new} 部　·　看完 ${report.finished} 部`, 600, 176, 32, '#ffbe87')
   await Promise.all(cards.map(async ({ label, show }, i) => {
     const x = 48 + i % 3 * 376
     const y = 225 + Math.floor(i / 3) * 542

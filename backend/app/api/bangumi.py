@@ -1,6 +1,5 @@
 """番剧库与详情(虚拟库视图,ADR-0001:全部由数据库渲染)。"""
 import logging
-import re
 import time
 from collections import defaultdict
 from datetime import date
@@ -17,6 +16,7 @@ from app.models import (AutoScanLog, Bangumi, BdRelease, Episode, EpisodeType, K
                         Subscription, Torrent, TorrentEpisode, TorrentStatus, VideoFile)
 from app.services.local_import import LOCAL_SUBGROUP_ID
 from app.services.download_paths import media_file_exists
+from app.services.library_period import library_period as _library_period
 from app.services.phase import aired_chapters, broadcast_status
 
 router = APIRouter(prefix="/api/bangumi", tags=["bangumi"])
@@ -73,29 +73,6 @@ def _file_out(f) -> dict:
         "stream_url": f"/api/files/{f.id}/stream" if exists else None,
         "compatible_stream_url": f"/api/files/{f.id}/stream?compatible=true" if exists else None,
     }
-
-
-def _library_period(year: int | None, season: str | None,
-                    air_date: str | None) -> tuple[int | None, int | None]:
-    """优先使用首播日，兼容只保存季度或年份的旧记录。"""
-    raw_date = (air_date or "").strip().replace("/", "-")
-    try:
-        if re.fullmatch(r"[0-9]{4}-[0-9]{2}", raw_date):
-            raw_date += "-01"
-        start = date.fromisoformat(raw_date[:10])
-    except ValueError:
-        pass
-    else:
-        return start.year, (start.month - 1) // 3 + 1
-
-    match = re.fullmatch(r"([0-9]{4})[年 ]?([冬春夏秋])", (season or "").strip())
-    if match and int(match[1]) > 0:
-        return int(match[1]), "冬春夏秋".index(match[2]) + 1
-    if year is not None and 1 <= year <= 9999:
-        return year, None
-    if re.fullmatch(r"[0-9]{4}", raw_date) and int(raw_date) > 0:
-        return int(raw_date), None
-    return None, None
 
 
 @router.get("/periods")

@@ -49,7 +49,8 @@ def test_annual_local_year_unique_and_private_ratings(db):
     assert [i["air_date"] for i in r["items"] if i["subscribed"]] == ["2024-04-01"]
     assert r["quarters"] == [1, 0, 0, 0]
     assert r["favorites"]["genres"] == [("音乐", 1)]
-    assert len(r["items"]) == 2
+    assert len(r["items"]) == r["library_new"] == 3
+    assert r["library_quarters"] == [0, 1, 0, 0]
     journal.nominate(2024, journal.Ballot(picks={"最佳原创": b.id}), db)
     assert journal.annual(2024, db)["picks"] == {"最佳原创": b.id}
     with pytest.raises(HTTPException):
@@ -191,3 +192,21 @@ def test_local_deletion_stays_inside_root(tmp_path, monkeypatch):
     with pytest.raises(HTTPException):
         remove_local("../keep")
     assert outside.exists()
+
+
+def test_library_includes_imports_and_uses_same_period_for_nominations(db):
+    b = Bangumi(title="Local", season_str="2026冬", year=2025)
+    db.add(b)
+    db.flush()
+    add(db, "local", b)
+    add(db, "auto", b)
+    db.add_all([Bangumi(title="BD", air_date="2026/01/05"),
+                Bangumi(title="Older", year=2026, air_date="2025-11-01")])
+    db.flush()
+    report = journal.annual(2026, db)
+    assert report["subscribed"] == 0
+    assert report["library_new"] == 2
+    assert report["library_quarters"] == [2, 0, 0, 0]
+    assert {i["title"] for i in report["items"]} == {"Local", "BD"}
+    journal.nominate(2026, journal.Ballot(picks={"最治愈": b.id}), db)
+    assert journal.annual(2026, db)["picks"] == {"最治愈": b.id}

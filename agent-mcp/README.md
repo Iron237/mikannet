@@ -86,4 +86,4 @@ NipaPlay 与 Android 弹弹play概念版默认打开 `video_url` 原片。VLC �
 - `get_watch_record` 和 `save_watch_record` 使用本地 bangumi_id。写入完整替换，先读取再修改。status 可选想看、在看、看完、搁置、弃番，user_score 为 0–10 或 null，finished_at 用 YYYY-MM-DD。记录由实例共享。
 - `annual_report` 输入 year，返回现存订阅及看完作品、季度统计、偏好、awards 和 picks。候选多时用 section=items 分页。`save_nominations` 输入 year 以及 body.picks（奖项名到本地作品整数 ID），完整替换年度提名，仅本地保存。长图由 Web 浏览器渲染。
 
-年度新番片单使用 `annual_report` 的 `section=items`，按 next_offset 取全分页，筛选 subscribed 为 true 且 year 为目标年份的条目。按 air_date 首播日分组，日期未知也保留。Web 在浏览器合成长图，无新增写入接口。
+年度新番片单使用 `annual_report` 的 `section=items`，按 next_offset 取全分页，筛选 period_year 为目标年份的条目，包含本地、自动补全和 BD。library_new 为库内新番总数，library_quarters 为冬春夏秋数量，new 与 quarters 仍统计正式订阅。按 period_quarter 分组，日期未知也保留。Web 在浏览器合成长图，无新增写入接口。

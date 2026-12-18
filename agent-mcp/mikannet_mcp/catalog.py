@@ -24,7 +24,7 @@ TOOLS = {
     "subscription_detail": operation("GET", "subscriptions/{sub_id}", "按本地订阅 ID 读取完整规则和路径。"),
     "get_watch_record": operation("GET", "journal/{bangumi_id}", "查看本地作品的个人观看记录。"),
     "save_watch_record": operation("PUT", "journal/{bangumi_id}", "完整替换个人观看记录。看完且未填日期时默认今天。"),
-    "annual_report": operation("GET", "journal/annual/{year}", "查询年度订阅、看完记录及十二项提名。按 items 的 subscribed=true 且 year 等于查询年份筛选全部新番，air_date 为首播日，poster 为海报路径。"),
+    "annual_report": operation("GET", "journal/annual/{year}", "查询年度订阅、看完记录及十二项提名。库内新番总数用 library_new，按 items 的 period_year 等于查询年份筛选，按 period_quarter 分季，含本地、BD、自动补全。new 仅统计当年正式订阅的新番，air_date 为首播日，poster 为海报路径。"),
     "save_nominations": operation("PUT", "journal/annual/{year}", "完整替换年度提名，picks 为奖项名到本地作品 ID 的映射，不对外投票。"),
     "list_subscriptions": operation("GET", "subscriptions", "列出订阅、本地 ID、启停状态和最近检查结果。"),
     "create_subscription": operation("POST", "subscriptions", "创建订阅并触发首次轮询。只追新集请传 backfill=false。"),

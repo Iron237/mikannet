@@ -121,6 +121,7 @@ def test_stdio_management_and_read_only(upstream):
                 "year": 2024, "body": {"picks": {"最佳动画": 1}}})
             assert not vote.isError
             annual = await session.call_tool("annual_report", {"year": 2024})
+            assert "library_quarters" in annual.structuredContent["data"]
             assert annual.structuredContent["data"]["picks"] == {"最佳动画": 1}
             duplicate = await session.call_tool("create_subscription", creation)
             assert duplicate.isError and "409" in duplicate.content[0].text

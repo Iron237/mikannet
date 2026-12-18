@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Bangumi, Setting, Subscription
+from app.services.library_period import library_period
 
 router = APIRouter(prefix="/api/journal", tags=["journal"])
 Year = Annotated[int, Path(ge=1900, le=9998)]
@@ -70,10 +71,14 @@ def annual_rows(db, year):
             .where(Subscription.created_at >= start, Subscription.created_at < end,
                    Subscription.mikan_subgroup_id.notin_(("auto", "local")))
             .group_by(Subscription.bangumi_id).subquery())
+    # Use the library's premiere rule even when no RSS subscription exists.
+    metadata = db.execute(select(Bangumi.id, Bangumi.year, Bangumi.season_str, Bangumi.air_date))
+    new_ids = [bid for bid, y, season, day in metadata if library_period(y, season, day)[0] == year]
     stmt = (select(Bangumi.id, Bangumi.title, Bangumi.year, Bangumi.air_date, Bangumi.poster_path,
+                   Bangumi.season_str,
                    Bangumi.studio, Bangumi.watch_record, Bangumi.created_at, subs.c.since)
             .outerjoin(subs, subs.c.bangumi_id == Bangumi.id)
-            .where(subs.c.since.isnot(None) |
+            .where(Bangumi.id.in_(new_ids) | subs.c.since.isnot(None) |
                    Bangumi.watch_record["finished_at"].as_string().startswith(f"{year}-"))
             .order_by(Bangumi.title))
     return db.execute(stmt).all()
@@ -87,6 +92,7 @@ def annual(year: Year, db: Session = Depends(get_db)):
     stamps = {r.id: r.created_at.isoformat() for r in rows}
     picks = {key: bid for key, (bid, stamp) in saved.items() if stamps.get(bid) == stamp}
     quarters = [0] * 4
+    library_quarters = [0] * 4
     counts = {key: Counter() for key in ("studio", "genres", "voice_actors", "favorite_characters")}
     items = []
     for r in rows:
@@ -98,12 +104,18 @@ def annual(year: Year, db: Session = Depends(get_db)):
             counts[key].update(sorted({v.strip() for v in record.get(key, []) if v.strip()}))
         if r.since:
             quarters[((r.since + timedelta(hours=8)).month - 1) // 3] += 1
-        items.append(dict(id=r.id, title=r.title, year=r.year, air_date=r.air_date, subscribed=bool(r.since),
+        period_year, quarter = library_period(r.year, r.season_str, r.air_date)
+        if period_year == year and quarter:
+            library_quarters[quarter - 1] += 1
+        items.append(dict(period_year=period_year, period_quarter=quarter,
+                          id=r.id, title=r.title, year=r.year, air_date=r.air_date, subscribed=bool(r.since),
                           poster=f"/data/{r.poster_path}" if r.poster_path else None,
                           finished=finished, user_score=record.get("user_score"),
                           status=record.get("status"), watched_episodes=record.get("watched_episodes", 0)))
     favorites = {key: counter.most_common(3) for key, counter in counts.items()}
     return dict(year=year, favorites=favorites, awards=AWARDS, picks=picks, quarters=quarters, subscribed=sum(quarters),
+                library_new=sum(i["period_year"] == year for i in items),
+                library_quarters=library_quarters,
                 new=sum(bool(r.since) and r.year == year for r in rows),
                 older=sum(bool(r.since and r.year and r.year < year) for r in rows),
                 finished=sum(i["finished"] for i in items), items=items)

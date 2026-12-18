@@ -14,7 +14,8 @@ const message = ref('')
 const busy = ref(false)
 const dirty = ref(false)
 const options = computed(() => (report.value?.items || []).filter(b =>
-  scope.value === 'all' || (scope.value === 'new' ? b.year === year.value && b.subscribed : b.finished)))
+  scope.value === 'all' || (scope.value === 'new' ? b.period_year === year.value :
+    scope.value === 'rss' ? b.subscribed && b.year === year.value : b.finished)))
 const byId = computed(() => new Map(report.value?.items.map(b => [b.id, b])))
 const cards = computed(() => report.value?.awards.map(label => ({ label, show: byId.value.get(picks.value[label]) })) || [])
 async function load(delta = 0) {
@@ -27,7 +28,7 @@ async function load(delta = 0) {
   try {
     report.value = await api.get('/api/journal/annual/' + year.value)
     picks.value = { ...report.value.picks }
-    scope.value = report.value.new ? 'new' : 'all'
+    scope.value = report.value.library_new ? 'new' : 'all'
   } catch (e) { message.value = e.message }
   finally { busy.value = false }
 }
@@ -73,22 +74,22 @@ onMounted(() => load())
     <button v-if="!report && !busy" class="btn" @click="load()">重试</button>
     <template v-if="report">
       <section class="card stats">
-        <div v-for="(value, label) in {订阅作品:report.subscribed,当年新番:report.new,往年补订:report.older,亲自看完:report.finished}" :key="label">
+        <div v-for="(value, label) in {正式订阅:report.subscribed,库内新番:report.library_new,往年补订:report.older,亲自看完:report.finished}" :key="label">
           <strong>{{ value }}</strong>{{ label }}
         </div>
       </section>
       <div class="row collection">
-        <span class="muted">按首播季度排列，包含本年度订阅的全部新番</span>
-        <button class="btn primary" :disabled="busy || !report.new" @click="downloadShows">
-          {{ exporting ? '正在生成长图…' : '导出全部新番（' + report.new + ' 部）' }}
+        <span class="muted">按番剧库首播季度统计，含本地导入、自动补全和 BD</span>
+        <button class="btn primary" :disabled="busy || !report.library_new" @click="downloadShows">
+          {{ exporting ? '正在生成长图…' : '导出全部新番（' + report.library_new + ' 部）' }}
         </button>
       </div>
       <div class="quarters">
-        <div v-for="(n, i) in report.quarters" :key="i">Q{{ i+1 }}　{{ n }} 部
-          <div class="track"><div :style="{ width: (100*n/Math.max(1,...report.quarters)) + '%' }" /></div>
+        <div v-for="(n, i) in report.library_quarters" :key="i">{{ ['冬季', '春季', '夏季', '秋季'][i] }}　{{ n }} 部
+          <div class="track"><div :style="{ width: (100*n/Math.max(1,...report.library_quarters)) + '%' }" /></div>
         </div>
       </div>
-      <p class="muted">按现存正式订阅在本年度首次添加的季度去重，采用北京时间。看完数取自番剧详情中的观看记录。</p>
+      <p class="muted">库内新番按作品去重，季度未知的作品也会导出。正式订阅按本年度添加的 RSS 统计，其中新番 {{ report.new }} 部。看完数来自观看记录。</p>
       <div class="favorites">
         <template v-for="(label,key) in labels" :key="key">
           <p v-if="report.favorites[key].length">{{ label }} · {{ report.favorites[key].map(([name,n]) => name + ' × ' + n).join('　') }}</p>
@@ -97,7 +98,7 @@ onMounted(() => load())
       <div class="row controls">
         <h2>我的年度提名</h2>
         <select class="input" v-model="scope" aria-label="候选范围">
-          <option value="new">当年新番</option><option value="finished">当年看完</option><option value="all">全部订阅与看完</option>
+          <option value="new">库内全部新番</option><option value="rss">正式订阅新番</option><option value="finished">当年看完</option><option value="all">全部候选</option>
         </select>
         <button class="btn primary" :disabled="busy || !dirty" @click="save">保存提名</button>
         <select class="input" v-model.number="count" aria-label="导出布局">

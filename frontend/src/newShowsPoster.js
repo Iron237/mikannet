@@ -7,11 +7,12 @@ const seasons = [
 export function groupNewShows({ year, items }) {
   const groups = seasons.map(([label, english, color]) => ({ label, english, color, shows: [] }))
   for (const show of items) {
-    if (!show.subscribed || show.year !== year) continue
-    const date = show.air_date || ''
+    if ((show.period_year ?? show.year) !== year) continue
+    const date = (show.air_date || '').trim().replaceAll('/', '-').slice(0, 10)
     const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && date.startsWith(year + '-') &&
       Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date)
-    const quarter = valid ? Math.floor((Number(date.slice(5, 7)) - 1) / 3) : 4
+    const quarter = show.period_quarter ? show.period_quarter - 1 :
+      valid ? Math.floor((Number(date.slice(5, 7)) - 1) / 3) : 4
     groups[quarter].shows.push({ ...show, day: valid ? date.slice(5).replace('-', '.') : '' })
   }
   for (const group of groups) {
@@ -36,7 +37,7 @@ async function cover(path) {
 
 export async function exportNewShows(report) {
   const groups = groupNewShows(report)
-  if (!groups.length) throw new Error('当年没有订阅新番')
+  if (!groups.length) throw new Error('番剧库中没有当年新番')
   const total = groups.reduce((n, g) => n + g.shows.length, 0)
   const width = 1500, margin = 60, gap = 24, inner = width - 2 * margin
   let y = 255
@@ -81,7 +82,7 @@ export async function exportNewShows(report) {
     ctx.fillRect(margin, top, inner, 2)
   }
   text('MIKANNET    /    ANIME COLLECTION', margin, 76, 28, orange)
-  text(report.year + '  我的新番订阅', margin - 3, 194, 90, white)
+  text(report.year + '  我的新番片单', margin - 3, 194, 90, white)
   text('共 ' + total + ' 部', width - margin, 191, 50, orange, 'right')
   line(244)
   for (const group of groups) {
@@ -134,7 +135,7 @@ export async function exportNewShows(report) {
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('浏览器生成图片失败')
   const link = document.createElement('a')
-  link.download = 'MikanNet-' + report.year + '-新番订阅.png'
+  link.download = 'MikanNet-' + report.year + '-新番片单.png'
   link.href = URL.createObjectURL(blob)
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 60000)
